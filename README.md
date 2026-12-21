@@ -1,12 +1,15 @@
-# 🍁 Sandbox
+# 👾 Sandbox
 
-**Sandbox** 是一个运行在 Android 上的 **声明式 Lua 沙盒运行时**。
+**Sandbox** 是一个 **声明式 Lua 沙盒运行时**。
+
+App 本体是一个**空壳**：导航栏、每个页面的内容、主页顶栏按钮、对话框，乃至内嵌的 love2d
+小游戏，**全部由一份 Lua 脚本目录声明式定义**。改脚本即改 App，无需重新编译。
 
 它同时自带一套**默认皮肤**——一套在 App 内置 Ubuntu（proot）容器里安装、启停、管理
-**AstrBot / TRSS-Yunzai / gsuid_core** 三类 QQ 机器人服务的控制面板，可选择安装需要机器人。
+**AstrBot / TRSS-Yunzai / gsuid_core** 三类 QQ 机器人服务的控制面板，用来演示这套运行时能做什么。
 
 > 一句话：把手机变成可以用纯 Lua 搭 UI、跑游戏、连网络、读写文件、管理容器服务，
-> 并内置 AI coding agent 的可编程沙盒。
+> 并内置 AI coding agent 的可编程沙盒。   
 
 ---
 
@@ -60,14 +63,40 @@ android/           包名 com.sandbox.app
 
 设置 →「外观」可调，全部实时生效、持久化保存：
 
-- **玻璃风格（8 种）**：自定义 / 紫玻璃 / 白玻璃 / 米色 / 通透 / 蓝色玻璃 / 亚克力 / 水晶。
-  首次安装默认「水晶」。
-- **玻璃调节**：色调浓度、背景模糊、玻璃厚度、色彩饱和度、折射率、玻璃边界（描边高光强度）。
-- **背景图库**：内置背景 + 自定义图片，横向切换，卡片与导航共用同一张背板。
-- **导航栏气泡**：选中颜色与气泡强度同时作用于顶部标签栏与底部导航；
-  深色毛玻璃下气泡文字自动转白，其余风格为深色文字。
+- **玻璃风格（6 种）**：选中颜色同步 / 米色 / 通透 / 水玻璃（Impeller 实时背景折射的真实玻璃，含边缘色散与厚度）/ 毛玻璃 / 水晶。
+  首次安装默认「水玻璃」；毛玻璃保持原样，保留真实背景模糊，且滚动时不抖动。
+  「选中颜色同步」玻璃的色调跟随导航栏气泡选中颜色，「色调浓度」可在 30%～70% 之间调节
+  （默认 40%）；支持独立的二层卡片模糊与导航栏模糊，导航栏模糊默认 0。
+  米色以米色作为玻璃体颜色，「色调浓度」同样可在 30%～70% 之间调节（默认 30%）。
+- **玻璃调节**：色调浓度、二层卡片模糊、导航栏模糊（顶部与底部导航栏独立调节，默认 0；毛玻璃保留原「背景模糊」）、玻璃厚度、色彩饱和度、折射率、玻璃边界（描边高光强度，按键边界同步）。
+- **选中颜色同步 + 选中黑色**：主页等默认字体（含外观设置页文字）切换为蓝色；其他玻璃风格或选中颜色保持不变。
+- **终端 / WebUI 弹出工具栏**：仅「米色」与「选中颜色同步」风格下与底部导航栏同步玻璃效果，其他风格保持原卡片玻璃效果。
+- **启动画面**：窗口底图为系统背景色，Flutter 首帧后撤掉缓冲界面。
+- **背景图库**：内置城市少女 / 蛋白石两张背景 + 自定义图片，横向切换，卡片与导航共用同一张背板。
+- **导航栏气泡**：选中颜色与气泡强度同时作用于顶部标签栏与底部导航，气泡内统一深色文字。
 - **切换动效**：底部导航的选中气泡随点击**流水式滑动**（420ms `easeOutCubic`，
   滑动中横向拉伸、两端归零）。
+
+---
+
+## 🛠 构建
+
+仅打包 `arm64-v8a`，`minSdk 26`，包名 `com.sandbox.app`。
+
+```sh
+flutter build apk --release --flavor normal --target-platform android-arm64 --no-tree-shake-icons
+```
+
+调试构建把 `--release` 换成 `--debug` 即可。
+
+> **必须带 `--no-tree-shake-icons`**：Lua 层允许在运行时用任意图标名 / codepoint 动态构造
+> `IconData`，不加该 flag 会被摇树裁掉，导致图标显示为方框。
+
+Gradle 会把产物重命名为 `Sandbox-v{version}-{flavor}-{buildType}.apk`
+（`android/app/outputs/apk/<flavor>/<buildType>/` 下），Flutter 另复制一份到
+`build/app/outputs/flutter-apk/`。发布时同步到 `dist/` 并写入同名 `.sha1`。
+
+> 全新包名不会自动迁移旧应用数据，升级前请先备份脚本目录。
 
 ---
 
@@ -106,7 +135,7 @@ scripts/
 | 终端 | 容器里的安装 / 启动日志，`host.spawn` 的流式输出 |
 | 画廊 | 组件演示：表单、交互、布局、反馈、动态加载 |
 | 网络 | HTTP / WebSocket / 哈希编码示例 |
-| 游戏 | 动画、跑酷、横屏、物理、多指、传感器等 love2d 示例 |
+| 游戏 | 俄罗斯方块、跑酷、横屏、物理、多指、传感器等 love2d 示例 |
 | 音乐 | 本地播放 + 在线搜索 + 歌词 + 系统媒体控件 |
 | 录音 | 录制 / 暂停 / 回放 |
 
@@ -206,6 +235,19 @@ Node.js 26 → Redis → TRss-Yunzai → gsuid_core → cloudflared → OpenCode
 
 ---
 
+## 📦 发布产物
+
+`dist/` 中保留：
+
+```
+Sandbox-v{version}-normal-release.apk        # 系统 WebView 版
+Sandbox-v{version}-normal-release.apk.sha1
+Sandbox_Default_Demo_Skin-v{version}.zip                 # 默认皮肤整包
+Sandbox_Empty_Skin-v{version}.zip                        # 空皮肤（仅 agent/ sandbox/ agent.lua AGENTS.md）
+```
+
+---
+
 ## 🙏 致谢
 
 - [**opencode**](https://opencode.ai)：终端 AI coding agent
@@ -226,13 +268,16 @@ Node.js 26 → Redis → TRss-Yunzai → gsuid_core → cloudflared → OpenCode
 ## 🔗 项目地址
 
 - 源码仓库：<https://github.com/darling-148/Sandbox>
-- 问题反馈 / 功能建议：<https://github.com/darling-148/Sandbox/issues>
-- 邮箱∶360722058@qq.com
+- 问题反馈 / 功能建议：360722058@qq.com
 ---
 
 ## 💬 反馈
 
-     交流QQ群∶690351020
-     
-使用中遇到问题或有功能建议，欢迎通过 [GitHub Issues](https://github.com/darling-148/Sandbox/issues)
-或应用内的反馈入口提交。
+使用中遇到问题或有功能建议，欢迎通过邮箱： 360722058@qq.com
+
+交流群 :690351020
+
+通过百度网盘分享的文件：Sandbox应…
+链接:https://pan.baidu.com/s/11z8ucJ04zVzB3ws_S6-u0A?pwd=0zjh 
+复制这段内容打开「百度网盘APP 即可获取」
+

@@ -1,0 +1,129 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    package="com.sandbox.app">
+
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+    <!-- Android 13+ 权限 -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- url_launcher需要声明可以打开浏览器 -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="http" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
+
+    <application
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:name=".App"
+        android:extractNativeLibs="true"
+        android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:usesCleartextTraffic="true"
+        tools:targetApi="n">
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:exported="true"
+            android:hardwareAccelerated="true"
+            android:launchMode="singleTop"
+            android:theme="@style/LaunchTheme"
+            android:windowSoftInputMode="adjustResize">
+            <meta-data
+                android:name="io.flutter.embedding.android.NormalTheme"
+                android:resource="@style/NormalTheme" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        
+        <meta-data
+            android:name="flutterEmbedding"
+            android:value="2" />
+        <!-- 启用 Impeller（与泡泡版一致）：液态玻璃的折射/色差着色器需要它；
+             关闭时 liquid_glass_widgets 会降级为轻量玻璃。 -->
+        <meta-data
+            android:name="io.flutter.embedding.android.EnableImpeller"
+            android:value="true" />
+        <meta-data
+            android:name="com.sandbox.app.ic_launcher"
+            android:resource="@mipmap/ic_launcher" />
+        <!-- 前台服务通知栏小图标（flutter_foreground_task 通过 meta-data 读取）。 -->
+        <meta-data
+            android:name="com.sandbox.app.notification_icon"
+            android:resource="@drawable/ic_notification" />
+        
+        <!-- Flutter Foreground Service -->
+        <service 
+            android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
+            android:foregroundServiceType="specialUse"
+            android:exported="false"
+            android:stopWithTask="false">
+            <!-- Android 14+ specialUse 类型必须声明用途，否则 startForeground 会抛异常。 -->
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="terminal_and_local_service_keep_alive" />
+        </service>
+
+        <!-- 禁止插件在开机/安装更新时自动拉起前台服务：
+             安装后首次启动加载资源期间被拉起会导致 Service 20s 超时 ANR。
+             服务改由应用首帧后主动启动，并由监控定时器保活。 -->
+        <receiver
+            android:name="com.pravera.flutter_foreground_task.service.RebootReceiver"
+            tools:node="remove" />
+        
+        <!-- Ubuntu Documents Provider -->
+        <provider
+            android:name=".UbuntuDocumentsProvider"
+            android:authorities="${applicationId}.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+
+        <!-- MediaButtonReceiver (蓝牙/耳机/通知栏播放控制) -->
+        <receiver android:name="androidx.media.session.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+
+        <!-- LÖVE multi-instance: each love canvas runs in its own process -->
+        <service android:name="com.sandbox.app.LoveService0" android:process=":love0" android:exported="false" android:stopWithTask="false" />
+        <service android:name="com.sandbox.app.LoveService1" android:process=":love1" android:exported="false" android:stopWithTask="false" />
+        <service android:name="com.sandbox.app.LoveService2" android:process=":love2" android:exported="false" android:stopWithTask="false" />
+        <service android:name="com.sandbox.app.LoveService3" android:process=":love3" android:exported="false" android:stopWithTask="false" />
+        <service android:name="com.sandbox.app.LoveService4" android:process=":love4" android:exported="false" android:stopWithTask="false" />
+        <service android:name="com.sandbox.app.LoveService5" android:process=":love5" android:exported="false" android:stopWithTask="false" />
+        <service android:name="com.sandbox.app.LoveService6" android:process=":love6" android:exported="false" android:stopWithTask="false" />
+        <service android:name="com.sandbox.app.LoveService7" android:process=":love7" android:exported="false" android:stopWithTask="false" />
+        <service android:name="com.sandbox.app.LoveService8" android:process=":love8" android:exported="false" android:stopWithTask="false" />
+        <service android:name="com.sandbox.app.LoveService9" android:process=":love9" android:exported="false" android:stopWithTask="false" />
+    </application>
+</manifest>

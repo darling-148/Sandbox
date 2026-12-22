@@ -1,6 +1,6 @@
-<img width="192" height="192" alt="Gc-no-bg" src="https://github.com/user-attachments/assets/a0cf1eff-cd26-499f-85c3-ffa6f4ede25b" />
+<img width="1536" height="1536" alt="Sandbox logo 2" src="https://github.com/user-attachments/assets/10f60b20-5336-4d12-a2ff-d35bbfc6ac96" />
 
-# 👾 Sandbox
+👾 Sandbox
 
 **Sandbox** 是一个 **声明式 Lua 沙盒运行时**。
 

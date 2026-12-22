@@ -1,3 +1,4 @@
+<img width="1536" height="1536" alt="1797912089369-no-bg" src="https://github.com/user-attachments/assets/ffff0952-2eed-4513-a965-c7f264f2c3fd" />
 # 👾 Sandbox
 
 **Sandbox** 是一个 **声明式 Lua 沙盒运行时**。

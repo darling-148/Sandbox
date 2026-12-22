@@ -428,7 +428,8 @@ class HomeController extends GetxController {
 
   /// 仅「选中颜色同步」与「米色」让终端 / WebUI 弹出工具栏与底部导航栏同步；
   /// 其他玻璃风格保持原有卡片玻璃表现不变。
-  bool get syncToolbarWithNavBar => glassStyle.value == 0 || glassStyle.value == 3;
+  bool get syncToolbarWithNavBar =>
+      glassStyle.value == 0 || glassStyle.value == 3;
 
   /// 导航栏（顶部标签栏 / 底部导航）的选中高亮颜色。
   Color get navSelectionColorValue => Color(
@@ -460,20 +461,13 @@ class HomeController extends GetxController {
       '${RuntimeEnvir.homePath}/${Config.ubuntuFileName}',
     );
     if (!await ubuntuAssetFile.exists()) {
-      final sink = ubuntuAssetFile.openWrite();
       try {
-        for (var i = 1; i <= Config.ubuntuAssetPartCount; i++) {
-          final part = await rootBundle.load(
-            'assets/${Config.ubuntuAssetPartName(i)}',
-          );
-          sink.add(
-            part.buffer.asUint8List(part.offsetInBytes, part.lengthInBytes),
-          );
-        }
-        await sink.flush();
-        await sink.close();
+        final data = await rootBundle.load('assets/${Config.ubuntuFileName}');
+        await ubuntuAssetFile.writeAsBytes(
+          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+          flush: true,
+        );
       } catch (_) {
-        await sink.close();
         if (await ubuntuAssetFile.exists()) {
           await ubuntuAssetFile.delete();
         }

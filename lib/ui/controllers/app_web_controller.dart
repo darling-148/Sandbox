@@ -1,0 +1,222 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
+
+/// WebUI 渲染: 使用系统 WebView (webview_flutter)。
+///
+/// 现代设备的系统 WebView 即最新 Chromium, 渲染完整、稳定、无体积负担。
+/// (浏览器引擎与 OS 合成器深度集成, 这是 Flutter 里唯一可靠的 WebView 方案;
+/// 内置第三方引擎会与 Flutter 合成器抢 GPU 而崩溃。)
+abstract class AppWebController {
+  Widget buildView();
+  Future<void> loadUrl(String url);
+  Future<void> reload();
+  Future<void> goBack();
+  Future<void> goForward();
+  Future<void> clearCache();
+  void dispose();
+}
+
+class AppWeb {
+  AppWeb._();
+
+  static AppWebController create(String url) => SystemWebController(url);
+
+  static bool isLocalUrl(String url) {
+    try {
+      final host = Uri.parse(url).host.toLowerCase();
+      if (host == 'localhost' || host == '127.0.0.1' || host == '0.0.0.0') {
+        return true;
+      }
+      if (host.startsWith('192.168.') || host.startsWith('10.')) return true;
+      if (host.startsWith('172.')) {
+        final parts = host.split('.');
+        final o = parts.length >= 2 ? int.tryParse(parts[1]) : null;
+        return o != null && o >= 16 && o <= 31;
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> launchInBrowser(String url) async {
+    try {
+      final uri = Uri.parse(url);
+      if (await canLaunchUrl(uri)) {
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
+      }
+    } catch (e) {
+      debugPrint('打开外部链接失败: $e');
+    }
+  }
+
+  static const String disableZoomJs = '''
+    (function() {
+      if (window.__wvZoomPatched) return;
+      window.__wvZoomPatched = true;
+      var meta = document.querySelector('meta[name="viewport"]');
+      var c = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
+      if (meta) { meta.content = c; }
+      else {
+        meta = document.createElement('meta');
+        meta.name = 'viewport'; meta.content = c;
+        document.head.appendChild(meta);
+      }
+      var lastTouchEnd = 0;
+      document.addEventListener('touchend', function(e) {
+        var now = Date.now();
+        if (now - lastTouchEnd <= 300) { e.preventDefault(); }
+        lastTouchEnd = now;
+      }, false);
+      document.addEventListener('gesturestart', function(e) { e.preventDefault(); }, false);
+    })();
+  ''';
+}
+
+/// 系统 WebView 后端。
+class SystemWebController implements AppWebController {
+  late final WebViewController _c;
+  final bool _interceptExternal;
+
+  /// 本机服务 (例如 opencode web) 的 HTTP Basic 认证凭据, 按 host / host:port 记录。
+  /// URL 里带 `user:pass@` 时会自动拆出来, 加载地址中不再保留明文。
+  final Map<String, WebViewCredential> _credentials = {};
+
+  SystemWebController(String url)
+    : _interceptExternal = AppWeb.isLocalUrl(url) {
+    _c = WebViewController();
+    _c.setJavaScriptMode(JavaScriptMode.unrestricted);
+    _c.setBackgroundColor(Colors.white);
+    _c.setNavigationDelegate(
+      NavigationDelegate(
+        onNavigationRequest: (request) {
+          if (_interceptExternal && !AppWeb.isLocalUrl(request.url)) {
+            AppWeb.launchInBrowser(request.url);
+            return NavigationDecision.prevent;
+          }
+          return NavigationDecision.navigate;
+        },
+        onHttpAuthRequest: (request) {
+          final credential =
+              _credentials[request.host] ??
+              _credentials[request.host.split(':').first];
+          if (credential != null) {
+            request.onProceed(credential);
+          } else {
+            request.onCancel();
+          }
+        },
+        onPageFinished: (_) {
+          _c.runJavaScript(AppWeb.disableZoomJs);
+        },
+        onWebResourceError: (error) {
+          debugPrint('WebUI 加载错误: ${error.description}');
+        },
+      ),
+    );
+
+    if (_c.platform is AndroidWebViewController) {
+      AndroidWebViewController.enableDebugging(kDebugMode);
+      final android = _c.platform as AndroidWebViewController;
+      android.setMediaPlaybackRequiresUserGesture(false);
+      android.setMixedContentMode(MixedContentMode.compatibilityMode);
+      android.setAllowFileAccess(true);
+      android.setAllowContentAccess(true);
+      android.setOnShowFileSelector(_handleFileSelection);
+    }
+
+    _c.loadRequest(_prepareUri(url));
+  }
+
+  /// 从 URL 提取 `user:pass@` 作为 Basic 认证凭据, 返回去掉明文凭据的地址。
+  Uri _prepareUri(String url) {
+    final uri = Uri.parse(url);
+    if (uri.userInfo.isEmpty) return uri;
+    final parts = uri.userInfo.split(':');
+    final credential = WebViewCredential(
+      user: Uri.decodeComponent(parts.first),
+      password: parts.length > 1
+          ? Uri.decodeComponent(parts.sublist(1).join(':'))
+          : '',
+    );
+    _credentials[uri.host] = credential;
+    _credentials['${uri.host}:${uri.port}'] = credential;
+    return uri.replace(userInfo: '');
+  }
+
+  @override
+  Widget buildView() => WebViewWidget(controller: _c);
+
+  @override
+  Future<void> loadUrl(String url) => _c.loadRequest(_prepareUri(url));
+
+  @override
+  Future<void> reload() => _c.reload();
+
+  @override
+  Future<void> goBack() => _c.goBack();
+
+  @override
+  Future<void> goForward() => _c.goForward();
+
+  @override
+  Future<void> clearCache() => _c.clearCache();
+
+  @override
+  void dispose() {
+    _c.loadRequest(Uri.parse('about:blank'));
+  }
+
+  static Future<List<String>> _handleFileSelection(
+    FileSelectorParams params,
+  ) async {
+    try {
+      final allowMultiple = params.mode == FileSelectorMode.openMultiple;
+      FilePickerResult? result;
+      final accept = params.acceptTypes.where((e) => e.isNotEmpty).toList();
+      final imageOnly =
+          accept.isNotEmpty && accept.every((t) => t.startsWith('image/'));
+      final videoOnly =
+          accept.isNotEmpty && accept.every((t) => t.startsWith('video/'));
+      final audioOnly =
+          accept.isNotEmpty && accept.every((t) => t.startsWith('audio/'));
+      if (imageOnly) {
+        result = await FilePicker.pickFiles(
+          type: FileType.image,
+          allowMultiple: allowMultiple,
+        );
+      } else if (videoOnly) {
+        result = await FilePicker.pickFiles(
+          type: FileType.video,
+          allowMultiple: allowMultiple,
+        );
+      } else if (audioOnly) {
+        result = await FilePicker.pickFiles(
+          type: FileType.audio,
+          allowMultiple: allowMultiple,
+        );
+      } else {
+        result = await FilePicker.pickFiles(
+          type: FileType.any,
+          allowMultiple: allowMultiple,
+        );
+      }
+      if (result == null) return [];
+      return result.files
+          .where((f) => f.path != null)
+          .map(
+            (f) => f.path!.startsWith('file://')
+                ? f.path!
+                : 'file://${f.path!.replaceAll('\\', '/')}',
+          )
+          .toList();
+    } catch (e) {
+      debugPrint('文件选择失败: $e');
+      return [];
+    }
+  }
+}

@@ -1,0 +1,142 @@
+
+plugins {
+    id 'com.android.application'
+    id 'kotlin-android'
+    id 'dev.flutter.flutter-gradle-plugin'
+}
+def keystorePropertiesFile = rootProject.file('key.properties')
+def keystoreProperties = new Properties()
+def hasKeystoreFile = keystorePropertiesFile.exists()
+if (hasKeystoreFile) {
+    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+} else {
+    logger.lifecycle('Warning: key.properties not found, fallback to debug keystore.')
+}
+// 旧版 APK 一直使用用户目录下的 Android 调试证书签名。
+// 机器上若设置了 ANDROID_SDK_HOME，AGP 默认的 signingConfigs.debug 会改用
+// $ANDROID_SDK_HOME/.android/debug.keystore（可能是一张新生成的证书），
+// 导致新包签名与旧版不一致，无法覆盖安装升级。这里显式固定回用户目录证书。
+def legacyDebugKeystore = new File(System.getProperty('user.home'), '.android/debug.keystore')
+def useExplicitReleaseSigning = hasKeystoreFile || legacyDebugKeystore.exists()
+android {
+    namespace 'com.sandbox.app'
+    compileSdk = flutter.compileSdkVersion
+    ndkVersion = flutter.ndkVersion
+
+    compileOptions {
+        sourceCompatibility = 17
+        targetCompatibility = 17
+    }
+
+    kotlinOptions {
+        jvmTarget = 17
+    }
+    signingConfigs {
+        if (hasKeystoreFile) {
+            release {
+                keyAlias keystoreProperties['keyAlias']
+                keyPassword keystoreProperties['keyPassword']
+                storeFile file(keystoreProperties['storeFile'])
+                storePassword keystoreProperties['storePassword']
+            }
+        } else if (legacyDebugKeystore.exists()) {
+            release {
+                keyAlias 'androiddebugkey'
+                keyPassword 'android'
+                storeFile legacyDebugKeystore
+                storePassword 'android'
+            }
+        }
+    }
+
+    defaultConfig {
+        applicationId 'com.sandbox.app'
+        minSdk = 26
+        targetSdk = 35
+        versionCode = flutter.versionCode
+        versionName = flutter.versionName
+        // 仅打包 arm64-v8a (现代设备主流架构)
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    lintOptions {
+        disable 'InvalidPackage'
+    }
+
+    flavorDimensions "distribution"
+    productFlavors {
+        normal {
+            dimension "distribution"
+        }
+        profileTest {
+            dimension "distribution"
+            applicationIdSuffix ".profile"
+            resValue "string", "app_name", "Sandbox"
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig useExplicitReleaseSigning ? signingConfigs.release : signingConfigs.debug
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            // 禁用对特定原生库的strip操作，避免处理错误
+            packagingOptions {
+                doNotStrip '**/libsudo.so'
+            }
+        }
+        debug {
+            signingConfig useExplicitReleaseSigning ? signingConfigs.release : signingConfigs.debug
+            minifyEnabled false
+            shrinkResources false
+            // 禁用对特定原生库的strip操作，避免处理错误
+            packagingOptions {
+                doNotStrip '**/libsudo.so'
+            }
+        }
+        profile {
+            signingConfig useExplicitReleaseSigning ? signingConfigs.release : signingConfigs.debug
+            minifyEnabled false
+            shrinkResources false
+            packagingOptions {
+                doNotStrip '**/libsudo.so'
+            }
+        }
+    }
+
+    project.android.applicationVariants.all { variant ->
+        variant.outputs.each { output ->
+            output.versionCodeOverride = flutter.versionCode
+            def flavorTag = "-${variant.productFlavors[0].name}"
+            output.outputFileName = "Sandbox-v${variant.versionName}${flavorTag}-${variant.buildType.name}.apk"
+        }
+    }
+
+    sourceSets {
+        main {
+            jniLibs.srcDirs = ['src/main/jniLibs']
+        }
+    }
+
+    packagingOptions {
+        jniLibs {
+            pickFirsts += ['**/libc++_shared.so']
+        }
+    }
+
+    buildFeatures {
+        aidl true
+        buildConfig true
+    }
+}
+
+flutter {
+    source '../..'
+}
+dependencies {
+    implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
+    implementation 'androidx.media:media:1.7.0'
+}

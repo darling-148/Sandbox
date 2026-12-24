@@ -114,6 +114,41 @@ local function on_state_change()
   if _rebuild then _rebuild.set(_rebuild.get() + 1) end
 end
 
+-- 唱片旋转动画: 播放中驱动唱片角度持续转动 (33⅓ 转/分 ≈ 3.49 rad/s)
+local _spin_angle = 0
+local _spin_timer = nil
+local _spin_visible = true
+local _last_spin_ms = 0
+local SPIN_SPEED = 3.49
+
+local function spin_tick()
+  local now = host.now_ms and host.now_ms() or 0
+  local dt = (_last_spin_ms > 0) and ((now - _last_spin_ms) / 1000) or 0.04
+  _last_spin_ms = now
+  if dt < 0 then dt = 0 end
+  if dt > 0.2 then dt = 0.2 end
+  _spin_angle = (_spin_angle + SPIN_SPEED * dt) % (math.pi * 2)
+  on_state_change()
+end
+
+local function start_spin()
+  if _spin_timer or not _spin_visible then return end
+  _last_spin_ms = host.now_ms and host.now_ms() or 0
+  _spin_timer = host.interval(40, spin_tick)
+end
+
+local function stop_spin()
+  if _spin_timer then
+    host.clear_interval(_spin_timer)
+    _spin_timer = nil
+  end
+  _last_spin_ms = 0
+end
+
+local function sync_spin()
+  if _spin_visible and P.playing then start_spin() else stop_spin() end
+end
+
 local function reset_position_ui()
   _last_pos_text = fmt_time(0)
   _last_pos_sec = 0
@@ -178,6 +213,7 @@ P:on("state", function(data)
   if playing ~= _last_playing then
     _last_playing = playing
     R(KEYS.playing).set(playing)
+    if playing then start_spin() else stop_spin() end
   end
 end)
 
@@ -220,23 +256,23 @@ end
 
 P:on("started", function()
   _seek_target = nil; _seek_guard_until = 0; _ignore_pos_until_ms = 0
-  push_playing(true); _ended=false; P:updateMediaSession({ state = "playing" }); on_state_change()
+  push_playing(true); _ended=false; P:updateMediaSession({ state = "playing" }); sync_spin(); on_state_change()
 end)
-P:on("paused",  function() push_playing(false); P:updateMediaSession({ state = "paused" });  on_state_change() end)
-P:on("resumed", function() push_playing(true);  P:updateMediaSession({ state = "playing" }); on_state_change() end)
+P:on("paused",  function() push_playing(false); P:updateMediaSession({ state = "paused" });  sync_spin(); on_state_change() end)
+P:on("resumed", function() push_playing(true);  P:updateMediaSession({ state = "playing" }); sync_spin(); on_state_change() end)
 P:on("stopped", function()
   _ended=true; push_playing(false)
   _seek_seq = _seek_seq + 1; _seek_target = nil; _seek_guard_until = 0
   _ignore_pos_until_ms = (host.now_ms and host.now_ms() or 0) + 600
   reset_position_ui()
-  P:updateMediaSession({ state = "stopped" }); on_state_change()
+  P:updateMediaSession({ state = "stopped" }); sync_spin(); on_state_change()
 end)
 P:on("ended",   function()
   _ended=true; push_playing(false)
   _seek_seq = _seek_seq + 1; _seek_target = nil; _seek_guard_until = 0
   _ignore_pos_until_ms = (host.now_ms and host.now_ms() or 0) + 600
   reset_position_ui()
-  P:updateMediaSession({ state = "stopped" }); on_state_change()
+  P:updateMediaSession({ state = "stopped" }); sync_spin(); on_state_change()
   -- 本地歌曲播放完毕自动切换下一首 (最后一首回到第一首)。
   -- 只响应 ended (自然播完); stopped 是主动停止, 不触发自动切歌。
   if #playlist > 0 then next_song() end
@@ -262,6 +298,40 @@ P:onMediaButton(media_button)
 -- ============================================================
 -- Playback control
 -- ============================================================
+
+local function apply_lyric_position(pos)
+  if not lyrics or #lyrics == 0 then
+    _last_lyric_idx = nil
+    R(KEYS.lyric_text).set("")
+    R(KEYS.lyric_prev).set("")
+    R(KEYS.lyric_next).set("")
+    return
+  end
+  local idx = lrc.find_index(lyrics, pos or 0)
+  if idx then
+    _last_lyric_idx = idx
+    R(KEYS.lyric_text).set(lyrics[idx].text)
+    R(KEYS.lyric_prev).set(idx > 1 and lyrics[idx - 1].text or "")
+    R(KEYS.lyric_next).set(idx < #lyrics and lyrics[idx + 1].text or "")
+  else
+    _last_lyric_idx = nil
+    R(KEYS.lyric_text).set("")
+    R(KEYS.lyric_prev).set("")
+    R(KEYS.lyric_next).set("")
+  end
+end
+
+local function set_lyrics_from_text(text)
+  if not text or text == "" then return false end
+  local ok, parsed = pcall(lrc.parse, text)
+  if ok and parsed and #parsed > 0 then
+    lyrics = parsed
+    _last_lyric_idx = nil
+    apply_lyric_position(P.position or 0)
+    return true
+  end
+  return false
+end
 
 function play_index(idx)
   if idx < 1 or idx > #playlist then return end
@@ -294,7 +364,7 @@ function play_index(idx)
   if lrc_path then
     song.lrc_path = lrc_path
     local ok, content = pcall(host.read_file, lrc_path)
-    if ok and content then lyrics = lrc.parse(content) end
+    if ok and content then set_lyrics_from_text(content) end
   end
 
   P:play(song.path)
@@ -381,6 +451,9 @@ local function rescan_and_rebuild()
 
   playlist = files
   current_index = 0; lyrics = nil
+  R(KEYS.lyric_text).set("")
+  R(KEYS.lyric_prev).set("")
+  R(KEYS.lyric_next).set("")
   P:stop()
 
   R(KEYS.song_count).set(#files .. " \233\166\150")
@@ -468,6 +541,66 @@ end
 -- Build UI
 -- ============================================================
 
+local function build_vinyl_art(art_path, playing)
+  local label
+  if art_path ~= "" then
+    label = clip(image(art_path, { width = 48, height = 48 }), { shape = "circle", radius = 24 })
+  else
+    label = box({
+      width = 48, height = 48,
+      child = center(icon("music_note", { size = 20, color = "white" })),
+      style = { bg = "#5b3a8a", radius = 24 },
+    })
+  end
+
+  local disc = box({
+    width = 95, height = 95,
+    style = {
+      rotate = _spin_angle,
+      radius = 47.5,
+      bg = "#0b0b0b",
+      border = "#2a2a2a",
+      borderWidth = 2,
+    },
+    child = stack({
+      box({ width = 95, height = 95 }),
+      positioned(box({ width = 85, height = 85, style = { radius = 42.5, bg = "#111111", border = "#2b2b2b", borderWidth = 1 } }), { left = 5, top = 5 }),
+      positioned(box({ width = 74, height = 74, style = { radius = 37, bg = "#161616", border = "#242424", borderWidth = 1 } }), { left = 10.5, top = 10.5 }),
+      positioned(box({ width = 63, height = 63, style = { radius = 31.5, bg = "#101010", border = "#2d2d2d", borderWidth = 1 } }), { left = 16, top = 16 }),
+      positioned(label, { left = 23.5, top = 23.5 }),
+      positioned(box({ width = 48, height = 48, style = { radius = 24, border = "#55FFFFFF", borderWidth = 1 } }), { left = 23.5, top = 23.5 }),
+      positioned(box({ width = 7, height = 7, style = { radius = 3.5, bg = "#dcdcdc", border = "#8a8a8a", borderWidth = 1 } }), { left = 44, top = 44 }),
+    }),
+  })
+
+  local arm_angle = playing and 0.62 or -0.14
+  local tonearm = positioned(box({
+    width = 90, height = 90,
+    style = { rotate = arm_angle },
+    child = stack({
+      box({ width = 90, height = 90 }),
+      positioned(box({ width = 4, height = 41, style = { bg = "#c9c9c9", radius = 2, shadow = { color = "#44000000", blur = 2, dx = 1, dy = 1 } } }), { left = 43, top = 45 }),
+      positioned(box({
+        width = 16, height = 16,
+        child = center(box({ width = 6, height = 6, style = { bg = "#444444", radius = 3 } })),
+        style = { bg = "#d8d8d8", radius = 8, border = "#9a9a9a", borderWidth = 1, shadow = { color = "#55000000", blur = 4, dy = 2 } },
+      }), { left = 37, top = 37 }),
+      positioned(box({ width = 13, height = 8, style = { bg = "#e6e6e6", radius = 3, border = "#8a8a8a", borderWidth = 1, shadow = { color = "#44000000", blur = 2, dy = 1 } } }), { left = 38.5, top = 81 }),
+      positioned(box({ width = 3, height = 3, style = { bg = "#333333", radius = 1.5 } }), { left = 43.5, top = 87.5 }),
+    }),
+  }), { left = 65, top = -5 })
+
+  return box({
+    width = 125, height = 120,
+    child = stack({
+      box({ width = 125, height = 120 }),
+      positioned(box({ width = 95, height = 95, style = { radius = 47.5, bg = "#0b0b0b", shadow = { color = "#66000000", blur = 8, dy = 3 } } }), { left = 3, top = 12.5 }),
+      positioned(disc, { left = 3, top = 12.5 }),
+      tonearm,
+    }),
+  })
+end
+
 function player.build(ctx)
   local r_title     = R(KEYS.title, "\233\128\137\230\139\169\228\184\128\233\166\150\230\173\140\230\155\178")
   local r_artist    = R(KEYS.artist, "")
@@ -515,12 +648,7 @@ function player.build(ctx)
   local function build_player_view()
     local has_song = (current_index > 0 and #playlist > 0)
 
-    local art_comp
-    if r_art_path.get() ~= "" then
-      art_comp = image(r_art_path.get(), { width = 240, height = 240 })
-    else
-      art_comp = icon("album", { size = 120, color = "onSurface" })
-    end
+    local art_comp = build_vinyl_art(r_art_path.get(), r_playing.get())
 
     local play_pause_btn
     if r_playing.get() then
@@ -537,7 +665,7 @@ function player.build(ctx)
     if has_song then
       lyrics_section = column({
         divider(), spacer(6),
-        text("\226\148\128\226\148\128 \230\173\140\232\175\141 \226\148\128\226\148\128", { size = 12, color = "onSurface", align = "center" }),
+        text("── 歌词 ──", { size = 12, color = "onSurface", align = "center" }),
         spacer(6),
         text("", { bind = KEYS.lyric_prev, size = 13, color = "onSurface", align = "center", maxLines = 1, ellipsis = true }),
         spacer(4),
@@ -555,7 +683,7 @@ function player.build(ctx)
     end
 
     return column({
-      center(card({ padding(center(art_comp), 16) })),
+      center(card({ padding(center(art_comp), 8) })),
       spacer(8),
       center(column({
         text("", { bind = KEYS.title, size = 18, weight = "bold", align = "center", maxLines = 1, ellipsis = true }),
@@ -608,9 +736,9 @@ function player.build(ctx)
     }, { gap = 0 })),
     function()
       if view_st.get() == "player" then
-        return iconbutton("queue_music", function() view_st.set("playlist") end, { tooltip = "\230\146\173\230\148\190\229\136\151\232\161\168" })
+        return iconbutton("queue_music", function() view_st.set("playlist"); stop_spin() end, { tooltip = "\230\146\173\230\148\190\229\136\151\232\161\168" })
       else
-        return iconbutton("album", function() view_st.set("player") end, { tooltip = "\230\173\163\229\156\168\230\146\173\230\148\190" })
+        return iconbutton("album", function() view_st.set("player"); sync_spin() end, { tooltip = "\230\173\163\229\156\168\230\146\173\230\148\190" })
       end
     end,
   }, { gap = 8 })
@@ -656,8 +784,18 @@ function player.build(ctx)
   end
 end
 
+function player.set_visible(v)
+  _spin_visible = v and true or false
+  if _spin_visible then
+    if P.playing then start_spin() end
+  else
+    stop_spin()
+  end
+end
+
 function player.dispose()
   _seek_seq = _seek_seq + 1
+  stop_spin()
   if current_index > 0 then P:stop() end
   P:disableMediaSession()
 end

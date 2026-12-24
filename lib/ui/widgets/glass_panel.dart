@@ -19,38 +19,31 @@ Widget appBackgroundImage(
   FilterQuality filterQuality = FilterQuality.low,
 }) {
   if (path.isEmpty) return fallback;
-  // 图片解码完成前先显示回退背景，避免冷启动/切换背景时闪白。
-  Widget frameBuilder(
-    BuildContext context,
-    Widget child,
-    int? frame,
-    bool wasSynchronouslyLoaded,
-  ) {
-    if (wasSynchronouslyLoaded || frame != null) return child;
-    return fallback;
+
+  // 回退底色只垫在图片层下方：首次加载时图片透明会透出底色；
+  // gaplessPlayback 让同位置切换背景时保留上一张图直到新图解码完成，
+  // 不能再用 frameBuilder 在 frame==null 时盖掉旧图，否则切换会闪一下兜底色。
+  Widget imageLayer(ImageProvider provider) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Positioned.fill(child: fallback),
+        Image(
+          image: ResizeImage.resizeIfNeeded(cacheWidth, null, provider),
+          fit: fit,
+          filterQuality: filterQuality,
+          gaplessPlayback: true,
+          errorBuilder: (_, _, _) => fallback,
+        ),
+      ],
+    );
   }
 
   if (path.startsWith('assets/')) {
-    return Image.asset(
-      path,
-      fit: fit,
-      cacheWidth: cacheWidth,
-      filterQuality: filterQuality,
-      gaplessPlayback: true,
-      frameBuilder: frameBuilder,
-      errorBuilder: (_, __, ___) => fallback,
-    );
+    return imageLayer(AssetImage(path));
   }
   if (!File(path).existsSync()) return fallback;
-  return Image.file(
-    File(path),
-    fit: fit,
-    cacheWidth: cacheWidth,
-    filterQuality: filterQuality,
-    gaplessPlayback: true,
-    frameBuilder: frameBuilder,
-    errorBuilder: (_, __, ___) => fallback,
-  );
+  return imageLayer(FileImage(File(path)));
 }
 
 class BubbleBackground extends StatelessWidget {

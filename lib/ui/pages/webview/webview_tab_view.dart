@@ -2,10 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../controllers/app_web_controller.dart';
 import '../../controllers/terminal_controller.dart';
 import '../../controllers/webview_tab_manager.dart';
 import '../../widgets/glass_panel.dart';
 import '../../widgets/tab_strip.dart';
+import '../love/love_game_view.dart';
 
 /// 通用 WebUI 多标签视图: 与终端标签视图对等。
 /// - 默认无标签 (显示空态), 标签栏常驻; 无标签时右侧固定按钮为 +, 有标签时为刷新
@@ -19,15 +21,20 @@ class WebViewTabView extends StatefulWidget {
   State<WebViewTabView> createState() => _WebViewTabViewState();
 }
 
-class _WebViewTabViewState extends State<WebViewTabView> {
+class _WebViewTabViewState extends State<WebViewTabView>
+    with WidgetsBindingObserver {
   late final HomeController homeController = Get.find<HomeController>();
   late final WebViewTabManager manager = homeController.webViewTabManager;
   final TextEditingController _urlCtl = TextEditingController();
   Worker? _editWorker;
+  bool _pageActive = true;
+  bool _appResumed = true;
+  bool _syncScheduled = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _editWorker = ever<int?>(manager.editingIndex, (idx) {
       if (idx != null && idx >= 0 && idx < manager.tabs.length) {
         _urlCtl.text = manager.tabs[idx].url;
@@ -40,9 +47,46 @@ class _WebViewTabViewState extends State<WebViewTabView> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _pageActive = LovePageActive.of(context);
+    _scheduleActiveSync();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appResumed = state == AppLifecycleState.resumed;
+    _scheduleActiveSync();
+  }
+
+  /// 延后到帧结束统一同步各标签的激活态, 避免在 build 中触发平台调用。
+  void _scheduleActiveSync() {
+    if (_syncScheduled) return;
+    _syncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _syncScheduled = false;
+      if (!mounted) return;
+      _syncActiveStates();
+    });
+  }
+
+  void _syncActiveStates() {
+    final tabs = manager.tabs;
+    final active = manager.activeIndex.value;
+    for (var i = 0; i < tabs.length; i++) {
+      final on = _pageActive && _appResumed && i == active;
+      tabs[i].controller.setActive(on);
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _editWorker?.dispose();
     _urlCtl.dispose();
+    for (final t in manager.tabs) {
+      t.controller.setActive(false);
+    }
     super.dispose();
   }
 
@@ -56,6 +100,7 @@ class _WebViewTabViewState extends State<WebViewTabView> {
           : 0;
       final editing = manager.editingIndex.value;
       final showToolbar = homeController.webviewToolbarVisible.value;
+      _scheduleActiveSync();
 
       return Column(
         children: [
@@ -98,7 +143,15 @@ class _WebViewTabViewState extends State<WebViewTabView> {
             child: hasTabs
                 ? IndexedStack(
                     index: activeIndex,
-                    children: [for (final t in tabs) t.controller.buildView()],
+                    children: [
+                      for (final t in tabs)
+                        _WebViewKeyboardViewport(
+                          key: ValueKey(t.id),
+                          controller: t.controller,
+                          enabled: editing == null,
+                          child: t.controller.buildView(),
+                        ),
+                    ],
                   )
                 : const Center(child: Text('暂无 WebUI')),
           ),
@@ -217,5 +270,61 @@ class _WebViewTabViewState extends State<WebViewTabView> {
     if (await canLaunchUrl(uri)) {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
     }
+  }
+}
+
+/// 键盘弹出时保持 WebView 原尺寸不变，仅把网页整体向上平移，
+/// 让底部输入区停在输入法上方，并从顶部裁掉超出部分。
+class _WebViewKeyboardViewport extends StatefulWidget {
+  const _WebViewKeyboardViewport({
+    super.key,
+    required this.controller,
+    required this.enabled,
+    required this.child,
+  });
+
+  final AppWebController controller;
+  final bool enabled;
+  final Widget child;
+
+  @override
+  State<_WebViewKeyboardViewport> createState() =>
+      _WebViewKeyboardViewportState();
+}
+
+class _WebViewKeyboardViewportState extends State<_WebViewKeyboardViewport> {
+  final GlobalKey _boxKey = GlobalKey();
+  double _pendingInset = 0;
+  double _pendingScreenHeight = 0;
+  double _lastOverlap = -1;
+
+  @override
+  void dispose() {
+    widget.controller.setKeyboardOverlap(0);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _pendingInset = MediaQuery.viewInsetsOf(context).bottom;
+    _pendingScreenHeight = MediaQuery.sizeOf(context).height;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncOverlap());
+    return KeyedSubtree(key: _boxKey, child: widget.child);
+  }
+
+  void _syncOverlap() {
+    if (!mounted) return;
+    final box = _boxKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.attached || !box.hasSize) return;
+    double overlap = 0;
+    if (widget.enabled && _pendingInset > 0) {
+      final bottom = box.localToGlobal(Offset(0, box.size.height)).dy;
+      final keyboardTop = _pendingScreenHeight - _pendingInset;
+      overlap = bottom - keyboardTop;
+      if (!overlap.isFinite || overlap < 0) overlap = 0;
+    }
+    if ((overlap - _lastOverlap).abs() < 0.5) return;
+    _lastOverlap = overlap;
+    widget.controller.setKeyboardOverlap(overlap);
   }
 }

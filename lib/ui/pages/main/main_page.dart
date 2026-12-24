@@ -51,12 +51,6 @@ class _MainPageState extends State<MainPage> {
     return t;
   }
 
-  bool get _isCurrentPageWebview {
-    if (_currentIndex < 0 || _currentIndex >= _tabs.length) return false;
-    final page = _tabs[_currentIndex]['page'];
-    return page is Map && '${page['type']}' == 'webview';
-  }
-
   @override
   void initState() {
     super.initState();
@@ -417,7 +411,7 @@ class _MainPageState extends State<MainPage> {
       return BubbleBackground(
         imagePath: homeController.homeBackgroundPath.value,
         child: Scaffold(
-          resizeToAvoidBottomInset: _isCurrentPageWebview,
+          resizeToAvoidBottomInset: false,
           backgroundColor: Colors.transparent,
           body: IndexedStack(
             index: _showSettings ? 1 : 0,

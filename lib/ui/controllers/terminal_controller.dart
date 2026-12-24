@@ -461,17 +461,31 @@ class HomeController extends GetxController {
       '${RuntimeEnvir.homePath}/${Config.ubuntuFileName}',
     );
     if (!await ubuntuAssetFile.exists()) {
+      final tmpFile = File('${ubuntuAssetFile.path}.part');
       try {
         final data = await rootBundle.load('assets/${Config.ubuntuFileName}');
-        await ubuntuAssetFile.writeAsBytes(
+        await tmpFile.writeAsBytes(
           data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
           flush: true,
         );
+        await tmpFile.rename(ubuntuAssetFile.path);
       } catch (_) {
-        if (await ubuntuAssetFile.exists()) {
-          await ubuntuAssetFile.delete();
+        if (await tmpFile.exists()) {
+          await tmpFile.delete();
         }
         rethrow;
+      }
+    }
+    for (final entity in Directory(RuntimeEnvir.homePath).listSync()) {
+      if (entity is! File) continue;
+      final name = entity.path.split(Platform.pathSeparator).last;
+      if (name == Config.ubuntuFileName) continue;
+      if (name == '${Config.ubuntuFileName}.part' ||
+          (name.startsWith('ubuntu-noble-') &&
+              (name.endsWith('.tar.xz') || name.endsWith('.tar.gz')))) {
+        try {
+          entity.deleteSync();
+        } catch (_) {}
       }
     }
     final appVersion = await getAppVersion();

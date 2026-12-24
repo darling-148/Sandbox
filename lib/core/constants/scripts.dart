@@ -58,6 +58,7 @@ bump_progress(){
 // Switch to Tsinghua source
 String changeUbuntuNobleSource = r'''
 change_ubuntu_source(){
+  rm -f "$UBUNTU_PATH/etc/apt/sources.list.d/ubuntu.sources"
   cat <<EOF > "$UBUNTU_PATH/etc/apt/sources.list"
 # 默认注释了源码镜像以提高 apt update 速度，如有需要可自行取消注释
 # Defaultly commented out source mirrors to speed up apt update, uncomment if needed
@@ -93,24 +94,34 @@ install_ubuntu(){
   elif [ ! -d "$UBUNTU_PATH/etc" ]; then
     echo "[state] missing etc directory, force reinstall"
     NEED_INSTALL=1
+  elif [ ! -f "$UBUNTU_PATH/.sandbox_rootfs" ] || [ "$(cat "$UBUNTU_PATH/.sandbox_rootfs" 2>/dev/null)" != "$UBUNTU" ]; then
+    echo "[state] rootfs version changed, upgrading"
+    NEED_INSTALL=1
   fi
 
   if [ "$NEED_INSTALL" -eq 1 ] || [ -z "$(ls -A $UBUNTU_PATH 2>/dev/null)" ]; then
-    echo "[state] $UBUNTU_PATH not ready, reinstalling"
-    
+    echo "[state] $UBUNTU_PATH not ready, installing"
+
     # 备份用户数据到Android持久化目录
     PERSISTENT_BACKUP="$HOME_PATH/ubuntu_user_backup"
-    echo "[backup] 检查并备份用户数据..."
-    
-    # 备份整个 /root 目录（包含所有用户数据）
-    if [ -d "$UBUNTU_PATH/root" ]; then
+    if [ -d "$UBUNTU_PATH/root" ] && [ ! -d "$PERSISTENT_BACKUP/root" ]; then
+      echo "[backup] 检查并备份用户数据..."
       echo "[backup] 备份 /root 目录..."
+      rm -rf "$PERSISTENT_BACKUP"
       mkdir -p "$PERSISTENT_BACKUP"
-      cp -r "$UBUNTU_PATH/root" "$PERSISTENT_BACKUP/root_backup"
+      if ! cp -a "$UBUNTU_PATH/root" "$PERSISTENT_BACKUP/root"; then
+        echo "[error] backup /root failed"
+        rm -rf "$PERSISTENT_BACKUP"
+        return 1
+      fi
     fi
 
-    rm -rf "$UBUNTU_PATH"
-    mkdir -p "$UBUNTU_PATH"
+    UBUNTU_ARCHIVE="$HOME_PATH/$UBUNTU"
+    if [ ! -f "$UBUNTU_ARCHIVE" ]; then
+      echo "[error] Ubuntu archive not found: $UBUNTU_ARCHIVE"
+      return 1
+    fi
+
     if [[ "$UBUNTU" == *.tar.xz ]]; then
       TAR_ARGS="xJvf"
     elif [[ "$UBUNTU" == *.tar.gz ]]; then
@@ -121,53 +132,84 @@ install_ubuntu(){
     echo "[state] TAR_ARGS=$TAR_ARGS"
     progress_echo "Ubuntu $L_NOT_INSTALLED, $L_INSTALLING..."
 
-    UBUNTU_ARCHIVE="$HOME_PATH/$UBUNTU"
-    if [ ! -f "$UBUNTU_ARCHIVE" ]; then
-      echo "[error] Ubuntu archive not found: $UBUNTU_ARCHIVE"
-      return 1
-    fi
-
+    STAGE_PATH="${UBUNTU_PATH}.new"
+    rm -rf "$STAGE_PATH"
+    mkdir -p "$STAGE_PATH"
     EXTRACT_LOG="$TMPDIR/ubuntu_extract.log"
-    echo "[cmd] busybox tar $TAR_ARGS $UBUNTU_ARCHIVE -C $UBUNTU_PATH/"
-    if busybox tar $TAR_ARGS "$UBUNTU_ARCHIVE" -C "$UBUNTU_PATH/" > "$EXTRACT_LOG" 2>&1; then
+    echo "[cmd] busybox tar $TAR_ARGS $UBUNTU_ARCHIVE -C $STAGE_PATH/"
+    if busybox tar $TAR_ARGS "$UBUNTU_ARCHIVE" -C "$STAGE_PATH/" > "$EXTRACT_LOG" 2>&1; then
       while read line; do
         echo -ne "\033[2K\r$line"
       done < "$EXTRACT_LOG"
       echo
-      echo "[result] tar success, moving $UBUNTU_NAME contents"
+      echo "[result] tar success, preparing rootfs"
     else
       status=$?
       cat "$EXTRACT_LOG" 2>/dev/null || true
       echo
       echo "[result] tar failed with exit code $status"
+      rm -rf "$STAGE_PATH"
       return $status
     fi
-    if [ -d "$UBUNTU_PATH/$UBUNTU_NAME" ]; then
-      mv "$UBUNTU_PATH/$UBUNTU_NAME/"* "$UBUNTU_PATH/"
-      rm -rf "$UBUNTU_PATH/$UBUNTU_NAME"
-    else
-      echo "[error] expected directory $UBUNTU_PATH/$UBUNTU_NAME not found after extraction"
+    if [ -d "$STAGE_PATH/$UBUNTU_NAME" ]; then
+      if ! cp -a "$STAGE_PATH/$UBUNTU_NAME/." "$STAGE_PATH/"; then
+        echo "[error] failed to flatten rootfs"
+        rm -rf "$STAGE_PATH"
+        return 1
+      fi
+      rm -rf "$STAGE_PATH/$UBUNTU_NAME"
+    elif [ ! -f "$STAGE_PATH/etc/issue.net" ]; then
+      echo "[error] expected directory $STAGE_PATH/$UBUNTU_NAME not found after extraction"
+      rm -rf "$STAGE_PATH"
       return 1
     fi
-    # 注释掉 code-server 相关的 PATH 设置
-    # echo 'export PATH=/opt/code-server-$CSVERSION-linux-arm64/bin:$PATH' >> $UBUNTU_PATH/root/.bashrc
-    echo 'export ANDROID_DATA=/home/' >> $UBUNTU_PATH/root/.bashrc
-    
-    # 恢复用户数据
-    if [ -d "$PERSISTENT_BACKUP/root_backup" ]; then
-      echo "[restore] 恢复用户数据..."
-      mkdir -p "$UBUNTU_PATH/root"
-      cp -r "$PERSISTENT_BACKUP/root_backup"/* "$UBUNTU_PATH/root/"
-      rm -rf "$PERSISTENT_BACKUP"
-    fi
-  else
-    VERSION=`cat $UBUNTU_PATH/etc/issue.net 2>/dev/null`
-    # VERSION=`cat $UBUNTU_PATH/etc/issue 2>/dev/null | sed 's/\\n//g' | sed 's/\\l//g'`
-    progress_echo "Ubuntu $L_INSTALLED -> $VERSION"
 
+    # 恢复用户数据
+    if [ -d "$PERSISTENT_BACKUP/root" ]; then
+      echo "[restore] 恢复用户数据..."
+      rm -rf "$STAGE_PATH/root"
+      mkdir -p "$STAGE_PATH/root"
+      if ! cp -a "$PERSISTENT_BACKUP/root/." "$STAGE_PATH/root/"; then
+        echo "[error] failed to restore /root"
+        rm -rf "$STAGE_PATH"
+        return 1
+      fi
+    fi
+    touch "$STAGE_PATH/root/.bashrc"
+    if ! grep -qF 'export ANDROID_DATA=/home/' "$STAGE_PATH/root/.bashrc" 2>/dev/null; then
+      echo 'export ANDROID_DATA=/home/' >> "$STAGE_PATH/root/.bashrc"
+    fi
+    printf '%s' "$UBUNTU" > "$STAGE_PATH/.sandbox_rootfs"
+
+    # 激活新 rootfs: 旧目录先改名保留, 任一步失败可恢复, 避免数据丢失。
+    OLD_PATH="${UBUNTU_PATH}.old"
+    rm -rf "$OLD_PATH"
+    if [ -e "$UBUNTU_PATH" ]; then
+      if ! mv "$UBUNTU_PATH" "$OLD_PATH"; then
+        echo "[error] failed to move old rootfs aside"
+        rm -rf "$STAGE_PATH"
+        return 1
+      fi
+    fi
+    if ! mv "$STAGE_PATH" "$UBUNTU_PATH"; then
+      echo "[error] failed to activate new rootfs"
+      if [ -e "$OLD_PATH" ]; then
+        mv "$OLD_PATH" "$UBUNTU_PATH"
+      fi
+      rm -rf "$STAGE_PATH"
+      return 1
+    fi
+    rm -rf "$OLD_PATH" "$PERSISTENT_BACKUP"
+  else
+    # 新版本已就绪: 清理上次中断可能遗留的临时目录/备份。
+    rm -rf "${UBUNTU_PATH}.old" "${UBUNTU_PATH}.new" "$HOME_PATH/ubuntu_user_backup"
+    VERSION=`cat $UBUNTU_PATH/etc/issue.net 2>/dev/null`
+    progress_echo "Ubuntu $L_INSTALLED -> $VERSION"
   fi
   change_ubuntu_source
-  echo 'nameserver 8.8.8.8' > $UBUNTU_PATH/etc/resolv.conf
+  mkdir -p "$UBUNTU_PATH/etc" 2>/dev/null
+  rm -f "$UBUNTU_PATH/etc/resolv.conf" 2>/dev/null
+  echo 'nameserver 8.8.8.8' > "$UBUNTU_PATH/etc/resolv.conf"
 }
 ''';
 

@@ -58,6 +58,8 @@ app.page("music", function(ctx)
         title = "本地音乐", icon = "music_note",
         content = lifecycle({
           child     = p.build(ctx),
+          onShow    = function() p.set_visible(true) end,
+          onHide    = function() p.set_visible(false) end,
           onDispose = function() p.dispose() end,
         }),
       },

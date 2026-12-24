@@ -17,6 +17,12 @@ abstract class AppWebController {
   Future<void> goBack();
   Future<void> goForward();
   Future<void> clearCache();
+  Future<void> setKeyboardOverlap(double overlap);
+
+  /// 标签/页面/应用是否处于前台可见状态。
+  /// 不可见时暂停网页媒体与动画、禁用 JS 执行, 避免隐藏标签后台空耗 CPU/电量;
+  /// 恢复时重新启用并补装页面脚本。
+  Future<void> setActive(bool active);
   void dispose();
 }
 
@@ -59,7 +65,7 @@ class AppWeb {
       if (window.__wvZoomPatched) return;
       window.__wvZoomPatched = true;
       var meta = document.querySelector('meta[name="viewport"]');
-      var c = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
+      var c = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=overlays-content';
       if (meta) { meta.content = c; }
       else {
         meta = document.createElement('meta');
@@ -75,12 +81,151 @@ class AppWeb {
       document.addEventListener('gesturestart', function(e) { e.preventDefault(); }, false);
     })();
   ''';
+
+  static const String keyboardAvoidJs = '''
+    (function() {
+      if (window.__wvKeyboardPatched) return;
+      window.__wvKeyboardPatched = true;
+      var overlap = 0;
+      var shift = 0;
+      var MARGIN = 12;
+      var BOTTOM_MARGIN = 8;
+      function isEditable(el) {
+        if (!el) return false;
+        var tag = (el.tagName || '').toLowerCase();
+        if (tag === 'textarea' || tag === 'select') return true;
+        if (tag === 'input') {
+          var type = (el.type || 'text').toLowerCase();
+          return ['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'range', 'color', 'hidden'].indexOf(type) < 0;
+        }
+        return !!el.isContentEditable;
+      }
+      function applyShift(next) {
+        next = Math.max(0, Math.round(next || 0));
+        if (next === shift) return;
+        shift = next;
+        var root = document.documentElement;
+        if (!root) return;
+        if (shift > 0) {
+          root.style.transform = 'translateY(' + (-shift) + 'px)';
+          root.style.transformOrigin = 'top left';
+          root.style.willChange = 'transform';
+        } else {
+          root.style.transform = '';
+          root.style.transformOrigin = '';
+          root.style.willChange = '';
+        }
+      }
+      function recompute() {
+        if (overlap <= 0) { applyShift(0); return; }
+        var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+        var el = document.activeElement;
+        var target = 0;
+        if (vh > 0 && isEditable(el)) {
+          var rect = el.getBoundingClientRect();
+          var rawTop = rect.top + shift;
+          var rawBottom = rect.bottom + shift;
+          var keyboardTop = vh - overlap;
+          if (rawBottom > keyboardTop) {
+            var maxByTop = Math.max(0, rawTop - MARGIN);
+            if (rawTop >= vh * 0.5) {
+              target = overlap;
+            } else {
+              target = rawBottom - keyboardTop + BOTTOM_MARGIN;
+              if (target > overlap) target = overlap;
+            }
+            if (target > maxByTop) target = maxByTop;
+          }
+        }
+        applyShift(target);
+      }
+      window.__wvSetKeyboardOverlap = function(px) {
+        overlap = Math.max(0, Number(px) || 0);
+        recompute();
+      };
+      window.__wvRefreshKeyboardOverlap = recompute;
+      document.addEventListener('focusin', function(e) {
+        if (isEditable(e.target)) setTimeout(recompute, 30);
+      }, true);
+      document.addEventListener('focusout', function() {
+        setTimeout(recompute, 30);
+      }, true);
+      window.addEventListener('resize', function() {
+        if (overlap > 0) setTimeout(recompute, 30);
+      });
+      window.addEventListener('orientationchange', function() {
+        if (overlap > 0) setTimeout(recompute, 100);
+      });
+      if (isEditable(document.activeElement)) setTimeout(recompute, 30);
+    })();
+  ''';
+
+  /// 隐藏标签/退后台时暂停网页: 通知页面进入不可见状态、暂停音视频、冻结 CSS 动画与过渡。
+  static const String powerPauseJs = '''
+    (function() {
+      try {
+        var wasPaused = window.__wvPowerPaused === true;
+        window.__wvPowerPaused = true;
+        if (!window.__wvVisibilityPatched) {
+          window.__wvVisibilityPatched = true;
+          try {
+            Object.defineProperty(document, 'hidden', {
+              configurable: true,
+              get: function() { return window.__wvPowerPaused === true; }
+            });
+            Object.defineProperty(document, 'visibilityState', {
+              configurable: true,
+              get: function() { return window.__wvPowerPaused === true ? 'hidden' : 'visible'; }
+            });
+          } catch (e) {}
+        }
+        var media = document.querySelectorAll('video,audio');
+        for (var i = 0; i < media.length; i++) {
+          try { media[i].pause(); } catch (e) {}
+        }
+        if (!document.getElementById('__wvPowerPauseStyle')) {
+          var st = document.createElement('style');
+          st.id = '__wvPowerPauseStyle';
+          st.textContent = '*,*::before,*::after{animation-play-state:paused !important;transition:none !important;}';
+          (document.head || document.documentElement).appendChild(st);
+        }
+        if (!wasPaused) {
+          try { document.dispatchEvent(new Event('visibilitychange')); } catch (e) {}
+          try { window.dispatchEvent(new Event('blur')); } catch (e) {}
+        }
+      } catch (e) {}
+    })();
+  ''';
+
+  /// 回到前台时恢复网页可见状态与动画/过渡。
+  static const String powerResumeJs = '''
+    (function() {
+      try {
+        var wasPaused = window.__wvPowerPaused === true;
+        window.__wvPowerPaused = false;
+        var st = document.getElementById('__wvPowerPauseStyle');
+        if (st && st.parentNode) st.parentNode.removeChild(st);
+        if (wasPaused) {
+          try { document.dispatchEvent(new Event('visibilitychange')); } catch (e) {}
+          try { window.dispatchEvent(new Event('focus')); } catch (e) {}
+        }
+      } catch (e) {}
+    })();
+  ''';
+
+  static String keyboardOverlapJs(double overlap) {
+    final px = overlap.isFinite && overlap > 0 ? overlap.toStringAsFixed(1) : '0';
+    return '(function(){try{if(window.__wvSetKeyboardOverlap)window.__wvSetKeyboardOverlap($px);}catch(e){}})();';
+  }
 }
 
 /// 系统 WebView 后端。
 class SystemWebController implements AppWebController {
   late final WebViewController _c;
   final bool _interceptExternal;
+  double _keyboardOverlap = 0;
+  bool _active = true;
+  Future<void> _activeQueue = Future<void>.value();
 
   /// 本机服务 (例如 opencode web) 的 HTTP Basic 认证凭据, 按 host / host:port 记录。
   /// URL 里带 `user:pass@` 时会自动拆出来, 加载地址中不再保留明文。
@@ -111,7 +256,7 @@ class SystemWebController implements AppWebController {
           }
         },
         onPageFinished: (_) {
-          _c.runJavaScript(AppWeb.disableZoomJs);
+          _installPageScripts();
         },
         onWebResourceError: (error) {
           debugPrint('WebUI 加载错误: ${error.description}');
@@ -148,6 +293,68 @@ class SystemWebController implements AppWebController {
     return uri.replace(userInfo: '');
   }
 
+  Future<void> _installPageScripts() async {
+    if (!_active) return;
+    try {
+      await _c.runJavaScript(AppWeb.disableZoomJs);
+    } catch (_) {}
+    try {
+      await _c.runJavaScript(AppWeb.keyboardAvoidJs);
+    } catch (_) {}
+    if (_keyboardOverlap > 0) {
+      await _applyKeyboardOverlap();
+    }
+  }
+
+  @override
+  Future<void> setActive(bool active) {
+    if (_active == active) return Future<void>.value();
+    _active = active;
+    _activeQueue = _activeQueue
+        .then((_) => _applyActive(active))
+        .catchError((_) {});
+    return _activeQueue;
+  }
+
+  Future<void> _applyActive(bool active) async {
+    if (_active != active) return;
+    if (!active) {
+      try {
+        await _c.runJavaScript(AppWeb.powerPauseJs);
+      } catch (_) {}
+      if (_active) return;
+      try {
+        await _c.setJavaScriptMode(JavaScriptMode.disabled);
+      } catch (_) {}
+    } else {
+      try {
+        await _c.setJavaScriptMode(JavaScriptMode.unrestricted);
+      } catch (_) {}
+      if (!_active) return;
+      try {
+        await _c.runJavaScript(AppWeb.powerResumeJs);
+      } catch (_) {}
+      await _installPageScripts();
+    }
+  }
+
+  Future<void> _applyKeyboardOverlap() async {
+    if (!_active) return;
+    try {
+      await _c.runJavaScript(
+        AppWeb.keyboardOverlapJs(_keyboardOverlap),
+      );
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> setKeyboardOverlap(double overlap) async {
+    final next = overlap.isFinite && overlap > 0 ? overlap : 0.0;
+    if ((next - _keyboardOverlap).abs() < 0.01) return;
+    _keyboardOverlap = next;
+    await _applyKeyboardOverlap();
+  }
+
   @override
   Widget buildView() => WebViewWidget(controller: _c);
 
@@ -168,6 +375,8 @@ class SystemWebController implements AppWebController {
 
   @override
   void dispose() {
+    _active = false;
+    _c.setJavaScriptMode(JavaScriptMode.disabled).catchError((_) {});
     _c.loadRequest(Uri.parse('about:blank'));
   }
 

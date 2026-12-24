@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/lua/love_bridge.dart';
+import '../../../core/lua/sensor_bridge.dart';
 
 /// Marks whether the nav page subtree containing a [LoveGameView] is currently
 /// the visible one. Used to auto-suspend the game when its page is not shown.
@@ -152,6 +153,8 @@ class _LoveGameViewState extends State<LoveGameView> with WidgetsBindingObserver
   }
 
   Future<void> _apply() async {
+    // 画布不可见/挂起时同步停掉传感器订阅, 可见时再恢复 (省电)。
+    SensorBridge.instance.setCanvasActive(widget.canvasId, _shouldRun);
     if (_textureId == null) return;
     if (_shouldRun && !_running) {
       _running = true;
@@ -247,11 +250,13 @@ class _LoveGameViewState extends State<LoveGameView> with WidgetsBindingObserver
     _imeFocus.dispose();
     _prewarmTimer?.cancel();
     _warmPauseTimer?.cancel();
+    SensorBridge.instance.setCanvasActive(widget.canvasId, false);
     if (widget.keepAlive) {
       // Keep the engine alive; just stop rendering (state preserved on re-mount).
       _channel.invokeMethod('pause', {'canvasId': widget.canvasId});
     } else {
       // Fully tear down: kill the canvas process so the next mount starts fresh.
+      SensorBridge.instance.stop(widget.canvasId);
       _channel.invokeMethod('destroy', {'canvasId': widget.canvasId});
     }
     super.dispose();

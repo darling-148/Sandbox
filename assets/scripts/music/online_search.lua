@@ -37,6 +37,7 @@ local KEYS = {
   position_val = "online.position_val",
   duration = "online.duration", duration_val = "online.duration_val",
   lyric_text = "online.lyric_text",
+  lyric_status = "online.lyric_status",
   lyric_prev = "online.lyric_prev", lyric_next = "online.lyric_next",
   playing = "online.playing", art_url = "online.art_url",
   search_info = "online.search_info",
@@ -207,6 +208,28 @@ end
 -- Playback control
 -- ============================================================
 
+local function apply_lyric_position(pos)
+  if not lyrics or #lyrics == 0 then
+    _last_lyric_idx = nil
+    R(KEYS.lyric_text).set("")
+    R(KEYS.lyric_prev).set("")
+    R(KEYS.lyric_next).set("")
+    return
+  end
+  local idx = lrc.find_index(lyrics, pos or 0)
+  if idx then
+    _last_lyric_idx = idx
+    R(KEYS.lyric_text).set(lyrics[idx].text)
+    R(KEYS.lyric_prev).set(idx > 1 and lyrics[idx - 1].text or "")
+    R(KEYS.lyric_next).set(idx < #lyrics and lyrics[idx + 1].text or "")
+  else
+    _last_lyric_idx = nil
+    R(KEYS.lyric_text).set("")
+    R(KEYS.lyric_prev).set("")
+    R(KEYS.lyric_next).set("")
+  end
+end
+
 function play_online_song(song, idx)
   if not song then return end
   _ended = false
@@ -233,6 +256,7 @@ function play_online_song(song, idx)
   R(KEYS.lyric_text).set("")
   R(KEYS.lyric_prev).set("")
   R(KEYS.lyric_next).set("")
+  R(KEYS.lyric_status).set("")
   current_duration = song.duration_ms / 1000
 
   api.get_url(song.id, function(url, err)
@@ -240,7 +264,17 @@ function play_online_song(song, idx)
     if myseq ~= request_seq then return end
     if url then
       api.get_lyric(song.id, function(lrc_text)
-        if myseq == request_seq and lrc_text then lyrics = lrc.parse(lrc_text) end
+        if myseq ~= request_seq then return end
+        if lrc_text and lrc_text ~= "" then
+          local ok, parsed = pcall(lrc.parse, lrc_text)
+          if ok and parsed and #parsed > 0 then
+            lyrics = parsed
+            _last_lyric_idx = nil
+            apply_lyric_position(P.position or 0)
+          end
+        else
+          R(KEYS.lyric_status).set("暂无歌词")
+        end
       end)
       P:play(url)
       P:enableMediaSession({
@@ -329,6 +363,7 @@ function online.build(ctx)
   R(KEYS.duration, "00:00")
   R(KEYS.duration_val, 0)
   R(KEYS.lyric_text, "")
+  R(KEYS.lyric_status, "")
   R(KEYS.lyric_prev, "")
   R(KEYS.lyric_next, "")
   R(KEYS.playing, false)
@@ -404,7 +439,16 @@ function online.build(ctx)
           text("", { bind = KEYS.album, size = 12, color = "onSurface", maxLines = 1 }),
         }, { gap = 0 })),
       }),
-      spacer(12),
+      spacer(8),
+      text("\226\148\128\226\148\128 Lyrics \226\148\128\226\148\128", { size = 11, color = "onSurface", align = "center" }),
+      text("", { bind = KEYS.lyric_status, size = 10, color = "onSurface", align = "center", maxLines = 1, ellipsis = true }),
+      spacer(4),
+      text("", { bind = KEYS.lyric_prev, size = 12, color = "onSurface", align = "center", maxLines = 1, ellipsis = true }),
+      spacer(2),
+      text("", { bind = KEYS.lyric_text, size = 14, color = "primary", weight = "bold", align = "center", maxLines = 1, ellipsis = true }),
+      spacer(2),
+      text("", { bind = KEYS.lyric_next, size = 12, color = "onSurface", align = "center", maxLines = 1, ellipsis = true }),
+      spacer(8),
       padding(
         row({
           text("", { bind = KEYS.position, size = 11, color = "onSurface" }),
@@ -428,14 +472,6 @@ function online.build(ctx)
         iconbutton("skip_next", next_online, { tooltip = "\228\184\139\228\184\128\233\166\150", color = "onSurface" }),
       }, { main = "center" }),
       spacer(8),
-      text("\226\148\128\226\148\128 Lyrics \226\148\128\226\148\128", { size = 11, color = "onSurface", align = "center" }),
-      spacer(4),
-      text("", { bind = KEYS.lyric_prev, size = 12, color = "onSurface", align = "center", maxLines = 1, ellipsis = true }),
-      spacer(2),
-      text("", { bind = KEYS.lyric_text, size = 14, color = "primary", weight = "bold", align = "center", maxLines = 1, ellipsis = true }),
-      spacer(2),
-      text("", { bind = KEYS.lyric_next, size = 12, color = "onSurface", align = "center", maxLines = 1, ellipsis = true }),
-      spacer(4),
     }, { gap = 0 })
   end
 

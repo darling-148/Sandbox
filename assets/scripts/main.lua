@@ -17,6 +17,131 @@ end
 function ports.set(name, v) host.set(ports.key[name], v) end
 
 -- ============================================================
+-- 本机局域网 IP 统一探测 (供 /root 下所有服务共用)
+-- proot 下 getifaddrs / uv_interface_addresses 被限制 (errno 13)，
+-- 用 UDP connect 8.8.8.8:53 让内核选路，再 getsockname 同步取源地址。
+-- ============================================================
+local _ffi_ok, _ffi = pcall(require, "ffi")
+if _ffi_ok then
+  pcall(_ffi.cdef, [[
+    int socket(int domain, int type, int protocol);
+    int connect(int sockfd, const void *addr, unsigned int addrlen);
+    int getsockname(int sockfd, void *addr, unsigned int *addrlen);
+    int close(int fd);
+    unsigned short htons(unsigned short hostshort);
+    struct sb_sockaddr_in {
+      unsigned short sin_family;
+      unsigned short sin_port;
+      unsigned char sin_addr[4];
+      unsigned char sin_zero[8];
+    };
+  ]])
+end
+
+local function detect_lan_ip()
+  if not _ffi_ok then return "127.0.0.1" end
+  local ok, ip = pcall(function()
+    local C = _ffi.C
+    local fd = C.socket(2, 2, 0) -- AF_INET, SOCK_DGRAM
+    if fd < 0 then return "127.0.0.1" end
+    local sa = _ffi.new("struct sb_sockaddr_in")
+    sa.sin_family = 2
+    sa.sin_port = C.htons(53)
+    sa.sin_addr[0], sa.sin_addr[1], sa.sin_addr[2], sa.sin_addr[3] = 8, 8, 8, 8
+    if C.connect(fd, sa, _ffi.sizeof(sa)) ~= 0 then C.close(fd); return "127.0.0.1" end
+    local out = _ffi.new("struct sb_sockaddr_in")
+    local len = _ffi.new("unsigned int[1]", _ffi.sizeof(out))
+    if C.getsockname(fd, out, len) ~= 0 then C.close(fd); return "127.0.0.1" end
+    C.close(fd)
+    local a, b, c, d = out.sin_addr[0], out.sin_addr[1], out.sin_addr[2], out.sin_addr[3]
+    if a == 0 and b == 0 and c == 0 and d == 0 then return "127.0.0.1" end
+    return string.format("%d.%d.%d.%d", a, b, c, d)
+  end)
+  if ok and type(ip) == "string" and ip:match("^%d+%.%d+%.%d+%.%d+$") then return ip end
+  return "127.0.0.1"
+end
+
+-- 所有 /root 服务启动时统一注入 LAN_IP / NET_SHIM_IP
+local function lan_env_line()
+  local ip = detect_lan_ip()
+  pcall(function() host.write_file(host.ubuntu_path() .. "/tmp/lan_ip.txt", ip) end)
+  return "export LAN_IP='" .. ip .. "'; export NET_SHIM_IP='" .. ip .. "'"
+end
+
+local B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local function b64encode(data)
+  return ((data:gsub('.', function(x)
+    local r, bb = '', x:byte()
+    for i = 8, 1, -1 do r = r .. (bb % 2^i - bb % 2^(i-1) > 0 and '1' or '0') end
+    return r
+  end) .. '0000'):gsub('%d%d%d?%d?%d?%d?', function(x)
+    if #x < 6 then return '' end
+    local c = 0
+    for i = 1, 6 do c = c + (x:sub(i, i) == '1' and 2^(6-i) or 0) end
+    return B64_CHARS:sub(c + 1, c + 1)
+  end) .. ({ '', '==', '=' })[#data % 3 + 1])
+end
+
+-- Python 侧 shim (AstrBot / gsuid_core): 修补 psutil.net_if_addrs 与 gethostbyname，
+-- 让 proot 里拿不到网卡的 Python 服务也能显示/使用 LAN_IP。
+local PY_SHIM_PY = [==[
+import os, socket
+_ip = (os.environ.get("LAN_IP") or os.environ.get("NET_SHIM_IP") or "").strip()
+if _ip and _ip != "127.0.0.1":
+    try:
+        import psutil
+        _orig = psutil.net_if_addrs
+        def _net_if_addrs():
+            try:
+                d = _orig()
+            except Exception:
+                d = {}
+            if not isinstance(d, dict):
+                d = {}
+            has_lan = any(
+                getattr(a, "family", None) == socket.AF_INET and not str(getattr(a, "address", "")).startswith("127.")
+                for lst in d.values() for a in lst
+            )
+            if has_lan:
+                return d
+            try:
+                try:
+                    from psutil._common import snicaddr as _addr_cls
+                except Exception:
+                    from psutil._common import snetio as _addr_cls
+                e = _addr_cls(socket.AF_INET, _ip, "255.255.255.0", _ip.rsplit(".", 1)[0] + ".255", None)
+            except Exception:
+                e = None
+            if e is not None:
+                d = dict(d)
+                d["eth0"] = [e]
+            return d
+        psutil.net_if_addrs = _net_if_addrs
+    except Exception:
+        pass
+    try:
+        _gethostbyname = socket.gethostbyname
+        _hostname = socket.gethostname()
+        def _ghb(name):
+            try:
+                r = _gethostbyname(name)
+                if name == _hostname and r.startswith("127."):
+                    return _ip
+                return r
+            except Exception:
+                if name == _hostname:
+                    return _ip
+                raise
+        socket.gethostbyname = _ghb
+    except Exception:
+        pass
+]==]
+
+local function py_shim_write_cmd()
+  return "printf '%s' '" .. b64encode(PY_SHIM_PY) .. "' | base64 -d > /tmp/sitecustomize.py"
+end
+
+-- ============================================================
 -- 后台服务自启: 用户每启动/停止一个常驻服务, 就把「希望它运行」记到设置里。
 -- 手机清除应用后再次进入时, 主页首次构建后静默拉起这些服务 (不切终端页)。
 -- ============================================================
@@ -49,69 +174,164 @@ nav.tabs({
   { title = "存储",  icon = "folder_open_outlined", page = "storage" },
 })
 
--- GitHub 代理: 直连 + 一组镜像, 由 Lua 端测速后择优 (下方 open_gh_dialog)
-local GH_PROXIES = {
-  { label = "直连 (GitHub 原始)", value = "direct" },
-  { label = "Ghfast",     value = "https://ghfast.top" },
-  { label = "Gh-Proxy",   value = "https://gh-proxy.com" },
-  { label = "GhProxyNet", value = "https://ghproxy.net" },
-  { label = "GhProxyCc",  value = "https://ghproxy.cc" },
-  { label = "Dpik",       value = "https://gh.dpik.top" },
-  { label = "Monlor",     value = "https://gh.monlor.com" },
-  { label = "Chjina",     value = "https://gh.chjina.com" },
-  { label = "BokiMoe",    value = "https://github.boki.moe" },
-  { label = "JasonZeng",  value = "https://gh.jasonzeng.dev" },
-  { label = "GeekerTao",  value = "https://gh.geekertao.top" },
-  { label = "Nxnow",      value = "https://gh.nxnow.top" },
-  { label = "Npee",       value = "https://down.npee.cn" },
+-- GitHub 代理: 自动测速择优 / 直连 / 一组镜像, 由 Lua 端测速后择优 (下方 GH.open_dialog)
+local GH = {
+  auto_best_key = "environment_github_proxy_auto_best",
+  speed = {},
+  test_run = 0,
+  test_pending = 0,
+  test_path = "/https://raw.githubusercontent.com/astral-sh/uv/main/README.md",
+  proxies = {
+    { label = "直连 (GitHub 原始)", value = "direct" },
+    { label = "Gh-Proxy",   value = "https://gh-proxy.com" },
+    { label = "GhProxyNet", value = "https://ghproxy.net" },
+    { label = "GhproxyCn",  value = "https://ghproxy.cn" },
+    { label = "Gh-ProxyOrg", value = "https://gh-proxy.org" },
+    { label = "Dpik",       value = "https://gh.dpik.top" },
+    { label = "Monlor",     value = "https://gh.monlor.com" },
+    { label = "Chjina",     value = "https://gh.chjina.com" },
+    { label = "GeekerTao",  value = "https://gh.geekertao.top" },
+    { label = "Nxnow",      value = "https://gh.nxnow.top" },
+    { label = "Gh-Proxy Hk", value = "https://hk.gh-proxy.org" },
+    { label = "Gh-Proxy EdgeOne", value = "https://edgeone.gh-proxy.org" },
+    { label = "Gh-Proxy Axisnow", value = "https://axisnow.gh-proxy.org" },
+    { label = "KdnsFr",     value = "https://xsadwsd.kdns.fr" },
+    { label = "Shiina",     value = "https://gh.shiina-rimo.cafe" },
+    { label = "FastFile",   value = "https://fastfile.asfd.cn" },
+    { label = "Tvv",        value = "https://tvv.tw" },
+    { label = "Gh996986",   value = "https://gh.996986.xyz" },
+  },
 }
-local function gh_proxy() return host.get("environment_github_proxy") or "direct" end
-local function gh_proxy_label(v)
-  for _, p in ipairs(GH_PROXIES) do if p.value == v then return p.label end end
+
+function GH.proxy()
+  local v = host.get("environment_github_proxy") or "direct"
+  -- 旧版本可能保存了已移除的「自动选择」项, 直接回退为直连
+  if v == "direct" or v == "auto" then return "direct" end
+  if GH.by_value(v) then return v end
+  return "direct"
+end
+
+function GH.by_value(v)
+  for _, p in ipairs(GH.proxies) do if p.value == v then return p end end
+end
+
+function GH.label(v)
+  local p = GH.by_value(v)
+  if p then return p.label end
   return v
 end
 
--- 镜像测速 (纯 Lua 端): value -> { ms=数字 | err=字符串 | testing=true }
-local gh_speed = {}
-local GH_TEST_PATH = "/https://raw.githubusercontent.com/astral-sh/uv/main/README.md"
-local function gh_test_all()
+function GH.testable(p)
+  return p.value ~= "direct"
+end
+
+function GH.best_proxy()
+  local best, best_ms = nil, math.huge
+  for _, p in ipairs(GH.proxies) do
+    if GH.testable(p) then
+      local s = GH.speed[p.value]
+      if s and type(s.ms) == "number" and s.ms < best_ms then
+        best_ms = s.ms
+        best = p.value
+      end
+    end
+  end
+  if best then return best end
+  local cached = host.get(GH.auto_best_key)
+  if type(cached) == "string" and cached ~= "" and cached ~= "direct" and cached ~= "auto" then
+    if GH.by_value(cached) then return cached end
+  end
+  return "direct"
+end
+
+-- 实际生效的代理值: 设置 auto 时解析为当前测速最快镜像 (全部失败则退回直连)
+function GH.effective_proxy()
+  local v = GH.proxy()
+  if v == "auto" then return GH.best_proxy() end
+  return v
+end
+
+function GH.display()
+  local v = GH.proxy()
+  if v == "auto" then
+    local best = GH.best_proxy()
+    if best == "direct" then return "自动选择 (暂用直连)" end
+    return "自动选择 → " .. GH.label(best)
+  end
+  return GH.label(v)
+end
+
+function GH.test_all()
+  GH.test_run = GH.test_run + 1
+  local my_run = GH.test_run
   local rev = state("gh.speed.rev", 0)
-  for _, p in ipairs(GH_PROXIES) do
-    if p.value ~= "direct" then
-      gh_speed[p.value] = { testing = true }
+  local pending = 0
+  for _, p in ipairs(GH.proxies) do
+    if GH.testable(p) then
+      pending = pending + 1
+      GH.speed[p.value] = { testing = true }
+    end
+  end
+  GH.test_pending = pending
+  local function finish_one()
+    if my_run ~= GH.test_run then return end
+    GH.test_pending = GH.test_pending - 1
+    rev.set(rev.get() + 1)
+    if GH.test_pending <= 0 then
+      local best = GH.best_proxy()
+      if best ~= "direct" and host.get(GH.auto_best_key) ~= best then
+        host.set(GH.auto_best_key, best)
+      end
+    end
+  end
+  if pending == 0 then rev.set(rev.get() + 1); return end
+  for _, p in ipairs(GH.proxies) do
+    if GH.testable(p) then
+      local pv = p.value
       local t0 = host.now_ms()
+      local finished = false
+      local function done_one(entry)
+        if finished or my_run ~= GH.test_run then return end
+        finished = true
+        GH.speed[pv] = entry
+        finish_one()
+      end
       host.http({
-        url = p.value .. GH_TEST_PATH, method = "GET", timeout = 10,
+        url = pv .. GH.test_path, method = "GET", timeout = 10,
         on_done = function(res)
           if res and res.ok then
-            gh_speed[p.value] = { ms = host.now_ms() - t0 }
+            done_one({ ms = host.now_ms() - t0 })
           else
-            gh_speed[p.value] = { err = "HTTP " .. tostring(res and res.status or "?") }
+            done_one({ err = "HTTP " .. tostring(res and res.status or "?") })
           end
-          rev.set(rev.get() + 1)
         end,
-        on_error = function() gh_speed[p.value] = { err = "失败" }; rev.set(rev.get() + 1) end,
+        on_error = function() done_one({ err = "失败" }) end,
       })
     end
   end
   rev.set(rev.get() + 1)
 end
--- 直连置顶, 其余按延迟升序 (未测/失败沉底)。
+
+-- 自动选择置顶, 直连次之, 其余按延迟升序 (未测/失败沉底)。
 -- 测速未全部结束时保持固定顺序，避免每返回一个结果就重排整行列表造成跳动；
 -- 全部结束后再一次性按延迟排序。
-local function gh_sorted()
+function GH.sorted()
   local list = {}
   local pending = false
-  for _, p in ipairs(GH_PROXIES) do
+  for _, p in ipairs(GH.proxies) do
     list[#list + 1] = p
-    local s = gh_speed[p.value]
-    if s and s.testing then pending = true end
+    if GH.testable(p) then
+      local s = GH.speed[p.value]
+      if s and s.testing then pending = true end
+    end
   end
   if pending then return list end
   table.sort(list, function(a, b)
+    if a.value == "auto" then return true end
+    if b.value == "auto" then return false end
     if a.value == "direct" then return true end
     if b.value == "direct" then return false end
-    local sa, sb = gh_speed[a.value], gh_speed[b.value]
+    local sa, sb = GH.speed[a.value], GH.speed[b.value]
     local ma = (sa and sa.ms) or math.huge
     local mb = (sb and sb.ms) or math.huge
     if ma ~= mb then return ma < mb end
@@ -119,9 +339,26 @@ local function gh_sorted()
   end)
   return list
 end
-local function gh_status_widget(p)
+
+function GH.status_widget(p)
+  if p.value == "auto" then
+    local best = GH.best_proxy()
+    if best == "direct" then
+      if GH.test_pending > 0 then
+        return row({ spinner({ size = 14 }), spacer(6), text("测速中", { size = 12, color = "onSurface" }) }, { cross = "center" })
+      end
+      return text("暂无可用镜像", { size = 12, color = "onSurface" })
+    end
+    local s = GH.speed[best]
+    local label = GH.label(best)
+    if s and type(s.ms) == "number" then
+      local col = s.ms < 800 and "green" or (s.ms < 2000 and "orange" or "onSurface")
+      return text(label .. " " .. s.ms .. " ms", { size = 12, color = col, weight = "bold" })
+    end
+    return text(label, { size = 12, color = "onSurface" })
+  end
   if p.value == "direct" then return text("默认", { size = 12, color = "onSurface" }) end
-  local s = gh_speed[p.value]
+  local s = GH.speed[p.value]
   if not s or s.testing then
     return row({ spinner({ size = 14 }), spacer(6), text("测速中", { size = 12, color = "onSurface" }) }, { cross = "center" })
   elseif s.ms then
@@ -131,27 +368,38 @@ local function gh_status_widget(p)
     return text(s.err or "失败", { size = 12, color = "red" })
   end
 end
-local function open_gh_dialog()
-  gh_test_all()
+
+function GH.open_dialog()
+  GH.test_all()
   host.dialog({
     title = "GitHub 代理测速",
     build = function()
       local rows = {
         row({
-          expanded(text("点选一个镜像作为下载代理", { size = 12, color = "onSurface" })),
-          button("重新测速", gh_test_all, { variant = "text", icon = "refresh" }),
+          expanded(text("点选一个镜像作为下载代理；延迟越低排名越靠前", { size = 12, color = "onSurface" })),
+          button("重新测速", GH.test_all, { variant = "text", icon = "refresh" }),
         }, { cross = "center" }),
         divider(),
       }
-      for _, p in ipairs(gh_sorted()) do
-        local sel = gh_proxy() == p.value
+      for _, p in ipairs(GH.sorted()) do
+        local sel = GH.proxy() == p.value
         rows[#rows + 1] = tile(p.label, {
           icon = sel and "radio_button_checked" or "radio_button_unchecked",
-          trailing = gh_status_widget(p),
+          trailing = GH.status_widget(p),
           onTap = function()
             host.set("environment_github_proxy", p.value)
+            if p.value == "auto" then
+              local best = GH.best_proxy()
+              if best ~= "direct" then
+                if host.get(GH.auto_best_key) ~= best then host.set(GH.auto_best_key, best) end
+                host.toast("已选择: 自动选择 → " .. GH.label(best))
+              else
+                host.toast("已选择: 自动选择 (暂用直连)")
+              end
+            else
+              host.toast("已选择: " .. p.label)
+            end
             host.close_dialog()
-            host.toast("已选择: " .. p.label)
           end,
         })
       end
@@ -161,9 +409,9 @@ local function open_gh_dialog()
   })
 end
 
--- 选中代理时给下载 URL 加前缀 (direct 则直接 github.com)
-local function gh_prefix(url)
-  local p = gh_proxy()
+-- 选中代理时给下载 URL 加前缀 (direct / 自动解析为直连时直接 github.com)
+function GH.prefix(url)
+  local p = GH.effective_proxy()
   if p == "direct" or p == "auto" then return url end
   return p .. "/" .. url
 end
@@ -202,7 +450,8 @@ local function env_installed(step)
   elseif step == "redis" then
     return host.exists(ub .. "/usr/bin/redis-server") and host.exists(ub .. "/usr/bin/redis-cli")
   elseif step == "yunzai" then
-    return host.exists(ub .. "/root/Yunzai") and node_binary_exists(ub)
+    return host.exists(ub .. "/root/Yunzai/package.json") and
+      host.exists(ub .. "/root/Yunzai/node_modules") and node_binary_exists(ub)
   elseif step == "nodejs" then
     -- 与其它步骤一致: 只看二进制是否存在; 离线安装的 node 软链在宿主机侧可能不可解析,
     -- 因此同时检查软链指向的真实文件路径。
@@ -249,7 +498,7 @@ local function env_pre(force)
     'export TMPDIR="' .. host.tmp_path() .. '"',
     'export ASTRBOT_DASHBOARD_PORT=' .. tostring(ports.get("dashboard")),
     'export ASTRBOT_ONEBOT_WS_PORT=' .. tostring(ports.get("onebot")),
-    'export ASTRBOT_GITHUB_PROXY="' .. gh_proxy() .. '"',
+    'export ASTRBOT_GITHUB_PROXY="' .. GH.effective_proxy() .. '"',
     'export ASTRBOT_FORCE_REINSTALL_STEP="' .. (force or "") .. '"',
     'export L_NOT_INSTALLED=未安装',
     'export L_INSTALLING=安装中',
@@ -259,7 +508,7 @@ local function env_pre(force)
     'export UV_LINK_MODE=copy',
     'export UV_DEFAULT_INDEX="https://pypi.tuna.tsinghua.edu.cn/simple"',
     'export UV_PYTHON_INSTALL_MIRROR="' ..
-      gh_prefix("https://github.com/astral-sh/python-build-standalone/releases/download") .. '"',
+      GH.prefix("https://github.com/astral-sh/python-build-standalone/releases/download") .. '"',
   }, "\n")
 end
 
@@ -417,15 +666,16 @@ install_uv(){
   fi
 
   network_test
-  UV_FALLBACK_VERSION="0.13.17"
+  # 在线安装固定最高版本 0.13.14; 失败时退回上一个版本 0.13.13
+  UV_FIXED_VERSION="0.13.14"
+  UV_FALLBACK_VERSION="0.13.13"
   UV_RELEASE_BASE="${target_proxy:+${target_proxy}/}https://github.com/astral-sh/uv/releases"
 
-  # 默认在线方案: 拉取最新版 uv; 失败时退回固定版本 0.13.17
-  progress_echo "拉取最新版"
-  if ! install_uv_release "最新版" "${UV_RELEASE_BASE}/latest/download/${ARCHIVE_FILE}"; then
-    echo "拉取最新版失败, 退回固定版本 uv ${UV_FALLBACK_VERSION}"
+  progress_echo "拉取固定版本 uv ${UV_FIXED_VERSION}"
+  if ! install_uv_release "v${UV_FIXED_VERSION}" "${UV_RELEASE_BASE}/download/${UV_FIXED_VERSION}/${ARCHIVE_FILE}"; then
+    echo "拉取固定版本 uv ${UV_FIXED_VERSION} 失败, 退回上一个版本 uv ${UV_FALLBACK_VERSION}"
     if ! install_uv_release "v${UV_FALLBACK_VERSION}" "${UV_RELEASE_BASE}/download/${UV_FALLBACK_VERSION}/${ARCHIVE_FILE}"; then
-      echo "uv 安装失败 (最新版与固定退回版本 ${UV_FALLBACK_VERSION} 均失败)"
+      echo "uv 安装失败 (固定版本 ${UV_FIXED_VERSION} 与上一个版本 ${UV_FALLBACK_VERSION} 均失败)"
       return 1
     fi
   fi
@@ -613,21 +863,6 @@ install_linuxqq(){
   rm -f "$config_file" "$normalized_config" "$qq_deb"
   progress_echo "LinuxQQ 安装完成"
 }
-patch_napcat_installer(){
-  local installer="$1"
-  sed -i -E 's/curl[[:space:]]+-k[[:space:]]+-L/curl -fL/g; s/curl[[:space:]]+-kL/curl -fL/g' "$installer"
-  if apt-cache show libasound2t64 >/dev/null 2>&1; then
-    sed -i -E 's/(^|[^[:alnum:]_])libasound2([^[:alnum:]_]|$)/\1libasound2t64\2/g' "$installer"
-  fi
-  # 跳过上游重复安装 LinuxQQ, 但仍写入 qq_executable, 否则上游生成的 launcher.sh 会丢掉 QQ 路径。
-  sed -i -E 's@^([[:space:]]*)install_linuxqq([[:space:]].*)?$@\1qq_executable="$(command -v qq || echo /opt/QQ/qq)"; log "LinuxQQ 已由 Sandbox 安装，跳过上游重复安装"@' "$installer"
-  # launcher 由本脚本统一编译/生成, 跳过上游再次下载编译, 避免被 raw.githubusercontent 卡住。
-  sed -i -E 's@^([[:space:]]*)download_launcher_so([[:space:]].*)?$@\1log "NapCat launcher 由 Sandbox 安装，跳过上游重复安装"@' "$installer"
-  if grep -qE '^[[:space:]]*(install_linuxqq|download_launcher_so)([[:space:]]|$)' "$installer"; then
-    echo "修补 NapCat 上游安装脚本失败"
-    return 1
-  fi
-}
 check_napcat_ready(){
   local missing=0
   command -v qq >/dev/null 2>&1 || { echo "[Sandbox] missing NapCat dependency: qq"; missing=1; }
@@ -662,113 +897,6 @@ install_napcat_deps(){
     return 1
   fi
   progress_echo "NapCat 运行依赖安装完成"
-}
-install_napcat(){
-  # 已装正常且非强制重装 -> 直接完成; 强制重装 -> 全部清除重新装
-  if [ "${ASTRBOT_FORCE_REINSTALL_STEP:-}" != "napcat" ] && check_napcat_ready >/dev/null 2>&1; then
-    progress_echo "Napcat $L_INSTALLED"
-    configure_napcat_config_extra
-    configure_napcat_token_ttl
-    ensure_napcat_shortcut
-    return 0
-  fi
-  progress_echo "Napcat $L_NOT_INSTALLED，$L_INSTALLING..."
-  if ! prepare_apt_downloads; then echo "Ubuntu 软件源刷新失败，请检查上方 apt 输出"; exit 1; fi
-  if ! apt --fix-broken install -y; then echo "apt 修复依赖失败，继续安装并在结束时验收"; fi
-
-  # 重装 (已装正常 -> 点重装): 全部清除重新装; 未完成的安装二次打开: 续装, 已完成的不重做
-  if [ "${ASTRBOT_FORCE_REINSTALL_STEP:-}" = "napcat" ]; then
-    progress_echo "NapCat 重装: 清除旧安装..."
-    # 完全清除所有安装数据（包括 QQ、配置、脚本、库等）
-    rm -rf "$HOME/napcat" "$HOME/napcat_config_backup" \
-           "$HOME/napcat.sh" "$HOME/launcher.sh" "$HOME/launcher.cpp" \
-           "$HOME/libnapcat_launcher.so" "$HOME/NapCat.Shell.zip" "$HOME/QQ.deb"
-    # 同时卸载已安装的 LinuxQQ 包
-    dpkg -r linuxqq 2>/dev/null || true
-  else
-    echo "检测到未完成的安装，继续安装剩余步骤 (已完成的不重做)"
-  fi
-
-  network_test
-  cd $HOME
-  # 1. 上游安装脚本
-  if [ ! -f napcat.sh ]; then
-    echo "下载 napcat.sh..."
-    if ! curl -fL -o napcat.sh "${target_proxy:+${target_proxy}/}https://raw.githubusercontent.com/NapNeko/napcat-linux-installer/refs/heads/main/install.sh"; then
-      echo "下载 napcat.sh 失败"; exit 1
-    fi
-    if ! chmod +x napcat.sh; then echo "设置 napcat.sh 执行权限失败"; exit 1; fi
-  fi
-
-  # 2. 提取 NapCat 配套 LinuxQQ 版本, 保证 QQ 与 NapCat 匹配
-  local napcat_qq_url qq_file qq_base
-  napcat_qq_url=$(grep -Eo 'https?://[^"[:space:]]+arm64[^"[:space:]]*\.deb' napcat.sh | head -n 1)
-  if [ -z "$napcat_qq_url" ]; then
-    # 新版上游 installer 把 deb 文件名和下载地址拆成变量拼接, 这里还原完整 URL
-    qq_file=$(grep -Eo 'linuxqq[^"[:space:]]*_arm64\.deb' napcat.sh | head -n 1)
-    qq_base=$(grep -Eo 'qq_download_url="https?://[^"$[:space:]]+' napcat.sh | head -n 1 | sed -E 's/^qq_download_url="//')
-    if [ -n "$qq_file" ] && [ -n "$qq_base" ]; then
-      napcat_qq_url="${qq_base%/}/$qq_file"
-    fi
-  fi
-  if [ -n "$napcat_qq_url" ]; then
-    export ASTRBOT_LINUXQQ_URL="$napcat_qq_url"
-    echo "NapCat 配套 LinuxQQ: $napcat_qq_url"
-  else
-    echo "警告: 未从 napcat.sh 提取到配套 LinuxQQ 地址，回退官方最新版"
-  fi
-
-  # 3. 运行依赖: 独立幂等安装, 保证「QQ 已装但依赖缺失」时二次进入能续装依赖
-  if ! install_napcat_deps; then echo "NapCat 运行依赖安装失败"; exit 1; fi
-
-  # 4. LinuxQQ 本体: 已装则跳过 (续装/重装均保留已解压的 QQ, 不重下大包)
-  if linuxqq_ready; then
-    echo "LinuxQQ 已安装, 跳过"
-  else
-    if ! install_linuxqq; then echo "LinuxQQ 安装失败，NapCat 安装已中止"; exit 1; fi
-  fi
-
-  # 5. NapCat 本体 (含解压): 已完整解压则跳过
-  if [ -f "$HOME/napcat/napcat.mjs" ]; then
-    echo "NapCat 已解压, 跳过"
-  else
-    rm -rf "$HOME/napcat" "$HOME/NapCat.Shell.zip"
-    if ! patch_napcat_installer napcat.sh; then echo "修补 napcat.sh 失败"; exit 1; fi
-    local napcat_args=()
-    if grep -q -- '--github-proxy' napcat.sh; then
-      case "${ASTRBOT_GITHUB_PROXY:-direct}" in
-        ""|direct) napcat_args=(--github-proxy 0) ;;
-        auto) napcat_args=(--github-proxy auto) ;;
-        *) napcat_args=(--github-proxy "$ASTRBOT_GITHUB_PROXY") ;;
-      esac
-    fi
-    if ! bash napcat.sh "${napcat_args[@]}"; then echo "NapCat 上游安装脚本执行失败"; exit 1; fi
-  fi
-
-  # 6. launcher 库: 缺失时补下载/编译; 启动脚本与 napcat 快捷命令由 ensure_napcat_shortcut 统一生成
-  if [ ! -f "$HOME/libnapcat_launcher.so" ]; then
-    echo "补装 NapCat launcher..."
-    if [ ! -f "$HOME/launcher.cpp" ]; then
-      if ! curl -fL -o "$HOME/launcher.cpp" "${target_proxy:+${target_proxy}/}https://raw.githubusercontent.com/NapNeko/napcat-linux-launcher/refs/heads/main/launcher.cpp"; then
-        echo "下载 launcher.cpp 失败"; exit 1
-      fi
-    fi
-    if ! g++ -shared -fPIC "$HOME/launcher.cpp" -o "$HOME/libnapcat_launcher.so" -ldl; then
-      echo "编译 libnapcat_launcher.so 失败"; exit 1
-    fi
-  fi
-
-  pkill -f 'qq --no-sandbox' 2>/dev/null || true
-  pkill -f 'NapCat' 2>/dev/null || true
-  pkill -f 'napcat' 2>/dev/null || true
-  configure_napcat_config_extra
-  configure_napcat_token_ttl
-  ensure_napcat_shortcut
-  if ! check_napcat_ready; then
-    echo "NapCat 安装不完整，请查看上方 apt/dpkg/curl 错误后重试"
-    exit 1
-  fi
-  progress_echo "Napcat $L_INSTALLED"
 }
 ]==]
 
@@ -1406,8 +1534,12 @@ install_redis(){
 local SH_NODE24 = [==[
 install_node24(){
   # 前置依赖: ca-certificates / curl / gnupg
-  sudo apt update
-  sudo apt install -y ca-certificates curl gnupg
+  if ! sudo apt update; then
+    progress_echo "软件源刷新失败, Node.js 安装已停止"; exit 1
+  fi
+  if ! sudo apt install -y ca-certificates curl gnupg; then
+    progress_echo "Node.js 前置依赖安装失败, 已停止"; exit 1
+  fi
   if command -v node >/dev/null 2>&1; then
     local v
     v=$(node --version 2>/dev/null)
@@ -1462,36 +1594,6 @@ install_pnpm(){
 ]==]
 
 local SH_YUNZAI = [==[
-install_chromium_arm64(){
-  progress_echo "配置 ARM64 Chromium..."
-  export CI=true
-  local PW_CACHE="/root/.cache/ms-playwright"
-  local CHROME_BIN
-  CHROME_BIN=$(find "$PW_CACHE" -type f -name chrome 2>/dev/null | head -1)
-  if [ -z "$CHROME_BIN" ]; then
-    # playwright 1.60.0 对应 chromium 1223, npmmirror 已镜像 arm64 包 (旧版用官方 CDN 会卡住)
-    export PLAYWRIGHT_DOWNLOAD_HOST="https://cdn.npmmirror.com/binaries/playwright"
-    progress_echo "下载 Chromium (npmmirror 镜像)..."
-    npx --yes playwright@1.60.0 install chromium 2>&1
-    CHROME_BIN=$(find "$PW_CACHE" -type f -name chrome 2>/dev/null | head -1)
-  fi
-  if [ -z "$CHROME_BIN" ]; then
-    echo "警告：未找到 Chromium，Puppeteer 可能无法正常工作"
-    return 0
-  fi
-  # 运行库 (Ubuntu 24.04 用 t64 包名); 已装则秒过, 失败不阻断
-  apt-get install -y libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
-    libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 \
-    libasound2t64 libpango-1.0-0 libcairo2 >/dev/null 2>&1 || true
-  echo "Chromium: $CHROME_BIN"
-  # 直接指定可执行文件, 不再让 puppeteer 自己下载 (arm64 无匹配版本会失败)
-  cat > .puppeteerrc.cjs << 'PUPPETEEEOF'
-module.exports = { executablePath: "__CHROME_BIN__", skipDownload: true }
-PUPPETEEEOF
-  sed -i "s|__CHROME_BIN__|$CHROME_BIN|" .puppeteerrc.cjs
-  progress_echo "Chromium 修复完成"
-}
-
 install_yunzai(){
   local INSTALL_DIR="$HOME/Yunzai"
   # 完整安装判定: 仓库已克隆 (package.json) 且依赖已装好 (node_modules)
@@ -1499,7 +1601,6 @@ install_yunzai(){
     progress_echo "Yunzai $L_INSTALLED"
     install_node24
     cd "$INSTALL_DIR" || return 1
-    install_chromium_arm64
     return 0
   fi
   progress_echo "Yunzai $L_NOT_INSTALLED，$L_INSTALLING..."
@@ -1511,20 +1612,27 @@ install_yunzai(){
   urls+=("https://github.com/TimeRainStarSky/Yunzai")
   urls+=("https://gitee.com/TimeRainStarSky/Yunzai")
   urls+=("https://gitcode.com/TimeRainStarSky/Yunzai")
-  progress_echo "安装 ffmpeg..."
-  apt-get $apt_opts install -y ffmpeg || echo "ffmpeg 安装失败, 继续安装"
   # 克隆完整判定: .git 与仓库根文件 package.json 必须同在, 缺一即视为失败/残缺克隆
   # (中断/失败的 clone 可能只留下 .git, 不重新克隆会带着残缺仓库续装而报错)
   if [ ! -d "$INSTALL_DIR/.git" ] || [ ! -f "$INSTALL_DIR/package.json" ]; then
-    local cloned=false
+    local cloned=false rc
     for url in "${urls[@]}"; do
       rm -rf "$INSTALL_DIR"
-      progress_echo "尝试克隆: $url"
-      if git clone --depth 1 "$url" "$INSTALL_DIR" 2>/dev/null; then
+      progress_echo "正在克隆 Yunzai: $url"
+      echo "开始克隆 Yunzai: $url"
+      # 强制显示 git 进度 (拷贝/接收对象), 并把 \r 进度刷新转成逐行输出
+      git clone --progress --depth 1 "$url" "$INSTALL_DIR" 2>&1 | tr '\r' '\n'
+      rc=${PIPESTATUS[0]}
+      if [ "$rc" -eq 0 ] && [ -f "$INSTALL_DIR/package.json" ]; then
         cloned=true; progress_echo "克隆成功"; break
       fi
+      echo "克隆失败 ($url), 尝试下一个源..."
     done
-    if [ "$cloned" != true ]; then echo "所有镜像克隆失败"; exit 1; fi
+    if [ "$cloned" != true ]; then
+      rm -rf "$INSTALL_DIR"
+      echo "所有镜像克隆失败, 已停止后续安装"
+      exit 1
+    fi
   else
     progress_echo "检测到已完整克隆的 Yunzai, 继续未完成安装..."
   fi
@@ -1536,28 +1644,52 @@ install_yunzai(){
     progress_echo "安装依赖..."
     export PUPPETEER_SKIP_DOWNLOAD=true
     export CI=true
-    if ! echo "y" | pnpm i; then echo "依赖安装失败"; exit 1; fi
+    if ! echo "y" | pnpm i; then
+      rm -rf node_modules
+      echo "依赖安装失败, 已停止后续安装"
+      exit 1
+    fi
   fi
-  install_chromium_arm64
   progress_echo "Yunzai 安装完成"
 }
 ]==]
 
 local function step_yunzai(reinstall)
-  host.spawn(env_pre(reinstall and "yunzai" or "") .. "\n" .. SH_HELPERS .. SH_NET .. SH_BASE .. SH_NODE24 .. SH_YUNZAI .. [==[
+  local body
+  if reinstall then
+    -- 在线重装只重新克隆 Yunzai 并同步依赖, 不再重复处理前面的字体/Chromium 等环境步骤
+    body = [==[
 maybe_prepare_reinstall yunzai
-install_sudo_curl_git
+network_test
+if ! install_yunzai; then echo "Yunzai 安装未完成, 已停止"; exit 1; fi
+]==]
+  else
+    body = [==[
+maybe_prepare_reinstall yunzai
+if ! install_sudo_curl_git; then echo "基础命令安装失败, 已停止后续安装"; exit 1; fi
 if dpkg-query -W -f='${Status}' fonts-wqy-zenhei 2>/dev/null | grep -q "install ok installed"; then
   progress_echo "中文字体 (fonts-wqy-zenhei) 已安装, 跳过"
 else
   progress_echo "安装中文字体 (fonts-wqy-zenhei)..."
-  apt update
-  if ! apt install -y fonts-wqy-zenhei; then echo "字体安装失败, 继续安装"; fi
+  if ! apt update; then echo "中文字体安装前软件源刷新失败, 已停止后续安装"; exit 1; fi
+  if ! apt install -y fonts-wqy-zenhei; then echo "字体安装失败, 已停止后续安装"; exit 1; fi
   progress_echo "中文字体安装完成"
 fi
+if dpkg-query -W -f='${Status}' chromium 2>/dev/null | grep -q "install ok installed" \
+    || command -v chromium >/dev/null 2>&1 || command -v chromium-browser >/dev/null 2>&1; then
+  progress_echo "Chromium 已安装, 跳过"
+else
+  progress_echo "安装 Chromium..."
+  if ! apt update; then echo "Chromium 安装前软件源刷新失败, 已停止后续安装"; exit 1; fi
+  if ! apt install -y chromium; then echo "Chromium 安装失败, 已停止后续安装"; exit 1; fi
+  progress_echo "Chromium 安装完成"
+fi
 network_test
-install_yunzai
-]==], "Yunzai", "env_install_yunzai")
+if ! install_yunzai; then echo "Yunzai 安装未完成, 已停止"; exit 1; fi
+]==]
+  end
+  host.spawn(env_pre(reinstall and "yunzai" or "") .. "\n" .. SH_HELPERS .. SH_NET .. SH_BASE .. SH_NODE24 .. SH_YUNZAI .. body,
+    "Yunzai", "env_install_yunzai")
 end
 
 local function step_nodejs(reinstall)
@@ -1712,15 +1844,6 @@ apt --fix-broken install -y || true
 if ! install_linuxqq; then echo "LinuxQQ 在线安装失败"; exit 1; fi
 progress_echo "LinuxQQ $L_INSTALLED"
 ]==], "LinuxQQ 在线安装", "env_install_qq")
-end
-
--- NapCat 在线安装: 从 GitHub 拉取上游安装脚本并安装 (含配套 LinuxQQ)
-local function step_napcat_online(reinstall)
-  host.spawn(env_pre(reinstall and "napcat" or "") .. "\n" .. SH_HELPERS .. SH_NET .. SH_BASE .. SH_NAPCAT .. [==[
-maybe_prepare_reinstall napcat
-install_sudo_curl_git
-install_napcat
-]==], "NapCat 在线安装", "env_install_napcat")
 end
 
 -- 通用离线安装执行: 把用户选中的本地路径通过环境变量传入容器内的离线安装函数
@@ -1936,7 +2059,6 @@ local STEP_RUN = {
   base = step_base,
   uv = step_uv,
   qq = step_qq_online,
-  napcat = step_napcat_online,
   astrbot = step_astrbot,
   redis = step_redis,
   yunzai = step_yunzai,
@@ -1951,6 +2073,7 @@ local STEP_RUN = {
 -- 一操作一终端标签页, 手动模式, 无进度/webview 监听
 -- ============================================================
 local function astrbot_start_command()
+  refresh_global_net_shims()
   return table.concat({
     "export TMPDIR='" .. host.tmp_path() .. "'",
     "export ASTRBOT_DASHBOARD_PORT='" .. tostring(ports.get("dashboard")) .. "'",
@@ -1995,7 +2118,93 @@ local function redis_start_command()
   }, "; ")
 end
 
+-- proot 下 getifaddrs/uv_interface_addresses 被限制 (errno 13)，
+-- 内嵌 net-shim: 优先使用 Lua 侧 UDP connect 探测到的 IP，修补 os.networkInterfaces，
+-- 每次启动 Yunzai 时以 base64 写入 /tmp/net-shim.cjs（单行命令，避免 heredoc 被截断）。
+local NET_SHIM_CJS = [==[
+const os = require('os');
+const { execFileSync } = require('child_process');
+const original = os.networkInterfaces;
+let cachedIP = null;
+function detectLocalIP() {
+  if (cachedIP !== null) return cachedIP;
+  const envIP = process.env.NET_SHIM_IP;
+  if (envIP && envIP !== '127.0.0.1' && /^\d{1,3}(\.\d{1,3}){3}$/.test(envIP)) { cachedIP = envIP; return cachedIP; }
+  try {
+    const code = "const d=require('dgram');const s=d.createSocket('udp4');s.connect(53,'8.8.8.8',()=>{const a=s.address().address;console.log(a);try{s.close()}catch(e){};process.exit(0)});s.on('error',()=>process.exit(1));setTimeout(()=>process.exit(1),500)";
+    const out = execFileSync(process.execPath, ['-e', code], {
+      encoding: 'utf8', timeout: 1500,
+      env: Object.assign({}, process.env, { NODE_OPTIONS: '' }),
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(out)) cachedIP = out;
+  } catch (e) {}
+  if (!cachedIP) cachedIP = '127.0.0.1';
+  return cachedIP;
+}
+os.networkInterfaces = function () {
+  try {
+    const ifaces = original.call(os);
+    if (ifaces && Object.keys(ifaces).length > 0) return ifaces;
+  } catch (e) {}
+  const ip = detectLocalIP();
+  return {
+    lo: [{ address: '127.0.0.1', netmask: '255.0.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: true, cidr: '127.0.0.1/8' }],
+    eth0: [{
+      address: ip,
+      netmask: ip === '127.0.0.1' ? '255.0.0.0' : '255.255.255.0',
+      family: 'IPv4',
+      mac: '02:00:00:00:00:01',
+      internal: false,
+      cidr: ip + (ip === '127.0.0.1' ? '/8' : '/24'),
+    }],
+  };
+};
+]==]
+
+-- 全局自动注入: 后期新增服务只要通过 bash -lc 启动，就自动获得 LAN_IP/NET_SHIM_IP
+-- 以及 Node/Python shim (无需改其启动命令)。main.lua 每次加载/重载都会刷新这些文件。
+local PROFILE_SH = [==[
+# Sandbox: 全局注入本机局域网 IP 与 Node/Python shim (由 main.lua 自动维护)
+if [ -r /tmp/lan_ip.txt ]; then
+  _sbx_ip=$(cat /tmp/lan_ip.txt 2>/dev/null)
+  if [ -n "$_sbx_ip" ]; then
+    export LAN_IP="$_sbx_ip"
+    export NET_SHIM_IP="$_sbx_ip"
+  fi
+  unset _sbx_ip
+fi
+if [ -r /tmp/net-shim.cjs ]; then
+  case ":$NODE_OPTIONS:" in
+    *"--require /tmp/net-shim.cjs"*) ;;
+    *) export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require /tmp/net-shim.cjs" ;;
+  esac
+fi
+if [ -r /tmp/sitecustomize.py ]; then
+  case ":$PYTHONPATH:" in
+    *":/tmp:"*|*":/tmp") ;;
+    *) export PYTHONPATH="/tmp${PYTHONPATH:+:$PYTHONPATH}" ;;
+  esac
+fi
+]==]
+
+-- 静默写入全局注入文件 (host.write_file 不产生终端输出，不随脚本目录导出)
+function refresh_global_net_shims()
+  local ok, err = pcall(function()
+    local ub = host.ubuntu_path()
+    local ip = detect_lan_ip()
+    host.write_file(ub .. "/tmp/lan_ip.txt", ip)
+    host.write_file(ub .. "/tmp/net-shim.cjs", NET_SHIM_CJS)
+    host.write_file(ub .. "/tmp/sitecustomize.py", PY_SHIM_PY)
+    host.write_file(ub .. "/etc/profile.d/99-sandbox-net.sh", PROFILE_SH)
+  end)
+  if not ok then host.warn("refresh_global_net_shims: " .. tostring(err)) end
+end
+
+refresh_global_net_shims()
+
 local function yunzai_start_command()
+  refresh_global_net_shims()
   return table.concat({
     "export TMPDIR='" .. host.tmp_path() .. "'",
     "if [ ! -d /root/Yunzai ]; then echo 'Yunzai 未安装，请到主页环境管理安装。'; exit 1; fi",
@@ -2060,6 +2269,7 @@ end
 -- GenshinUID (gsuid_core) 启停
 -- ============================================================
 local function gsuid_start_command()
+  refresh_global_net_shims()
   return table.concat({
     "export TMPDIR='" .. host.tmp_path() .. "'",
     "if [ ! -d /root/gsuid_core ]; then echo 'gsuid_core 未安装，请到主页环境管理安装。'; exit 1; fi",
@@ -2782,6 +2992,7 @@ function NC.edit(id, name, webPort)
 end
 
 function NC.start(id, quiet)
+  refresh_global_net_shims()
   NC.reconcile()
   local list = NC.load(); local _, ins = NC.find(list, id)
   if not ins then return end
@@ -3319,9 +3530,9 @@ local function env_card(ctx)
   local children = {
     tile("GitHub 代理", {
       icon = "cloud_sync_outlined",
-      subtitle = "当前: " .. gh_proxy_label(gh_proxy()) .. " · 点击测速并选择镜像",
+      subtitle = "当前: " .. GH.display() .. " · 点击测速并选择镜像",
       trailing = icon("chevron_right"),
-      onTap = open_gh_dialog,
+      onTap = GH.open_dialog,
     }),
   }
   local base_ok = env_installed("base")
@@ -3370,15 +3581,16 @@ local function env_card(ctx)
           host.dialog({
             title = s.title .. " · " .. act,
             build = function()
-              local rows = {
-                tile("在线" .. act, {
+              local rows = {}
+              if STEP_RUN[s.id] then
+                rows[#rows + 1] = tile("在线" .. act, {
                   icon = "cloud_download",
                   subtitle = "通过网络下载并安装",
                   onTap = function()
                     close_then(function() STEP_RUN[s.id](done) end)
                   end,
-                }),
-              }
+                })
+              end
               if spec then
                 rows[#rows + 1] = tile("离线" .. act, {
                   icon = "folder_zip",

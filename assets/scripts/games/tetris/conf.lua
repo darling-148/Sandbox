@@ -6,6 +6,11 @@ function love.conf(t)
   t.window.vsync = 1
   t.window.msaa = 0
 
+  -- 强制使用 OpenGL ES 后端。部分 Android 设备的 Vulkan 驱动在画布挂起/恢复
+  -- (surface 重建)时会持续报 "Failed to submit Vulkan draw command buffer"，
+  -- 导致首帧后无法继续渲染/卡死。排除 vulkan 后回退到稳定的 GLES。
+  t.graphics.renderers = { "opengl" }
+
   t.modules.window = true
   t.modules.graphics = true
   t.modules.font = true

@@ -34,12 +34,12 @@ import 'lua_store.dart';
 import 'lua_prelude.dart';
 
 /// Lua 脚本运行时管理器: 加载/执行脚本, 注册 host 能力, 维护页面与导航注册表。
-class ScriptManager {
+class ScriptManager with WidgetsBindingObserver {
   ScriptManager._();
   static final ScriptManager instance = ScriptManager._();
 
   /// 内置默认脚本版本; 每次修改 assets/scripts/ 下任何 .lua 后 +1 以触发重新释放。
-  static const String _defaultScriptsVersion = '33';
+  static const String _defaultScriptsVersion = '35';
 
   final LuaEngine _engine = LuaEngine();
   final Map<String, LuaFunctionRef> _pages = {};
@@ -51,6 +51,8 @@ class ScriptManager {
   /// Agent 入口按钮 (来自受保护的 agent/main.lua, 与用户 main.lua 解耦, 不会被其覆盖)。
   List<Map<String, dynamic>> _agentActions = [];
   bool _initialized = false;
+  bool _observerAttached = false;
+  bool _appActive = true;
   String? lastError;
 
   /// 反应式状态: Lua 页面通过 state(key,default) 读写; 变化时递增触发所有 LuaPage 重建。
@@ -71,7 +73,7 @@ class ScriptManager {
   int _netSeq = 0;
   final Map<int, CancelToken> _httpCancels = {};
   final Map<int, WebSocket> _sockets = {};
-  final Map<int, Timer> _intervals = {};
+  final Map<int, _LuaInterval> _intervals = {};
 
   // 系统通知: 原生通道 + 自增 id (未指定 id 时使用)。
   // 基址取高位, 避开前台保活服务通知 id(1001)等固定 id, 防止互相覆盖。
@@ -140,6 +142,15 @@ class ScriptManager {
 
   Future<void> initialize() async {
     if (_initialized) return;
+    if (!_observerAttached) {
+      WidgetsBinding.instance.addObserver(this);
+      _observerAttached = true;
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      _appActive =
+          lifecycle == null ||
+          lifecycle == AppLifecycleState.resumed ||
+          lifecycle == AppLifecycleState.inactive;
+    }
     _generation++;
     _readLastExitUserStopped();
     _engine.open();
@@ -229,11 +240,66 @@ class ScriptManager {
     _agentActions = [];
   }
 
+  /// 创建/恢复某条 Lua 周期定时器: 回调在重载或清除时失效, 自动卸载并释放引用。
+  void _armInterval(int id, _LuaInterval entry) {
+    entry.timer?.cancel();
+    entry.timer = Timer.periodic(entry.interval, (_) {
+      if (!_intervals.containsKey(id)) return;
+      if (!entry.callback.isValid) {
+        _intervals.remove(id);
+        entry.timer?.cancel();
+        entry.callback.dispose();
+        return;
+      }
+      entry.callback.call();
+    });
+  }
+
+  /// 前后台切换: 后台暂停 Lua 周期定时器, 回前台按原间隔恢复。
+  /// 回调引用保留到清除/重载时统一 dispose, 避免恢复后丢失回调。
+  void _pauseIntervals() {
+    for (final entry in _intervals.values) {
+      entry.timer?.cancel();
+      entry.timer = null;
+    }
+  }
+
+  void _resumeIntervals() {
+    final dead = <int>[];
+    _intervals.forEach((id, entry) {
+      if (!entry.callback.isValid) {
+        entry.callback.dispose();
+        dead.add(id);
+        return;
+      }
+      if (entry.timer == null) _armInterval(id, entry);
+    });
+    for (final id in dead) {
+      _intervals.remove(id);
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final active =
+        state == AppLifecycleState.resumed ||
+        state == AppLifecycleState.inactive;
+    if (_appActive == active) return;
+    _appActive = active;
+    if (active) {
+      _resumeIntervals();
+    } else {
+      _pauseIntervals();
+    }
+  }
+
   /// 取消上一轮脚本创建的运行时资源 (定时器/网络), 避免重载后旧回调打进已关闭的
   /// lua_State 造成泄漏或崩溃。love 画布是独立进程, 由各自 keepalive/dispose 管理, 不在此列。
   void _disposeRuntimeResources() {
-    for (final t in _intervals.values) {
-      t.cancel();
+    for (final it in _intervals.values) {
+      it.timer?.cancel();
+      it.timer = null;
+      it.callback.dispose();
     }
     _intervals.clear();
     for (final tok in _httpCancels.values) {
@@ -1938,15 +2004,19 @@ class ScriptManager {
       // 限制最小间隔, 防止用户脚本用 1ms 定时器卡死 UI isolate
       final ms = rawMs < 16 ? 16 : rawMs;
       final id = ++_netSeq;
-      _intervals[id] = Timer.periodic(
-        Duration(milliseconds: ms),
-        (_) => cb.call(),
-      );
+      final entry = _LuaInterval(Duration(milliseconds: ms), cb);
+      _intervals[id] = entry;
+      if (_appActive) _armInterval(id, entry);
       return id;
     });
     e.registerHandler('clear_interval', (a) {
       final id = a.isNotEmpty ? (a[0] as num?)?.toInt() : null;
-      if (id != null) _intervals.remove(id)?.cancel();
+      if (id != null) {
+        final entry = _intervals.remove(id);
+        entry?.timer?.cancel();
+        entry?.timer = null;
+        entry?.callback.dispose();
+      }
       return null;
     });
 
@@ -2512,6 +2582,15 @@ class ScriptManager {
     cb?.dispose();
     stateRevision.value++; // 输入回调里可能改了 state/DB, 触发整页重建刷新
   }
+}
+
+/// 一次 Lua `host.interval` 注册: 定时器与其回调引用成对持有,
+/// 清除/重载时同时取消定时器并 dispose 回调, 避免 registry 引用泄漏。
+class _LuaInterval {
+  _LuaInterval(this.interval, this.callback);
+  final Duration interval;
+  final LuaFunctionRef callback;
+  Timer? timer;
 }
 
 /// Lua 自定义对话框的响应式内容体。

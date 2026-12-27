@@ -428,10 +428,11 @@ class HomeController extends GetxController {
       ? glassBlurSigma
       : navBarBlurAmount.value * 30 * 0.76;
 
-  /// 仅「选中颜色同步」与「米色」让终端 / WebUI 弹出工具栏与底部导航栏同步；
+  /// 「选中颜色同步」「米色」与「水玻璃」让终端 / WebUI 弹出工具栏与
+  /// 底部导航栏同步（水玻璃下工具栏模糊度跟随顶部导航栏调节）；
   /// 其他玻璃风格保持原有卡片玻璃表现不变。
   bool get syncToolbarWithNavBar =>
-      glassStyle.value == 0 || glassStyle.value == 3;
+      glassStyle.value == 0 || glassStyle.value == 3 || glassStyle.value == 5;
 
   /// 导航栏（顶部标签栏 / 底部导航）的选中高亮颜色。
   Color get navSelectionColorValue => Color(

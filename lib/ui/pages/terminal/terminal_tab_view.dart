@@ -246,6 +246,8 @@ class _TerminalTabViewState extends State<TerminalTabView>
     final activeFontSize = manager.activeTab?.fontSize ?? _defaultFontSize;
     final fontSize = activeFontSize.round();
     final syncWithNavBar = homeController.syncToolbarWithNavBar;
+    final waterGlass = homeController.glassStyle.value == 5;
+    final iconColor = waterGlass ? Colors.black : null;
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
       child: GlassPanel(
@@ -255,6 +257,9 @@ class _TerminalTabViewState extends State<TerminalTabView>
         blur: syncWithNavBar
             ? homeController.glassNavBlurSigma
             : homeController.glassBlurSigma,
+        // 水玻璃下工具栏小卡片与顶栏/底部导航保持同一套按压抖动效果，
+        // 并同步受防抖动开关控制；其它玻璃风格不附加包装层。
+        waterPress: WaterGlassPressKind.card,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 4),
           child: Row(
@@ -262,22 +267,26 @@ class _TerminalTabViewState extends State<TerminalTabView>
               _toolButton(
                 tooltip: '复制选中',
                 icon: Icons.content_copy,
+                iconColor: iconColor,
                 onPressed: () => _copySelected(context, manager),
               ),
               _toolButton(
                 tooltip: '复制全部',
                 icon: Icons.copy_all,
+                iconColor: iconColor,
                 onPressed: () => _copyAll(context, manager),
               ),
               _toolButton(
                 tooltip: '清空',
                 icon: Icons.cleaning_services_outlined,
+                iconColor: iconColor,
                 onPressed: () => _clearActiveTerminal(context, manager),
               ),
               const Spacer(),
               _toolButton(
                 tooltip: '缩小字体',
                 icon: Icons.text_decrease,
+                iconColor: iconColor,
                 onPressed: activeFontSize <= _minFontSize
                     ? null
                     : () => _changeFontSize(manager, -1),
@@ -290,7 +299,10 @@ class _TerminalTabViewState extends State<TerminalTabView>
                   child: Center(
                     child: Text(
                       '$fontSize',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        color: iconColor,
+                      ),
                     ),
                   ),
                 ),
@@ -298,6 +310,7 @@ class _TerminalTabViewState extends State<TerminalTabView>
               _toolButton(
                 tooltip: '放大字体',
                 icon: Icons.text_increase,
+                iconColor: iconColor,
                 onPressed: activeFontSize >= _maxFontSize
                     ? null
                     : () => _changeFontSize(manager, 1),
@@ -306,6 +319,7 @@ class _TerminalTabViewState extends State<TerminalTabView>
               _toolButton(
                 tooltip: '恢复默认字号 (${_defaultFontSize.round()})',
                 icon: Icons.restart_alt,
+                iconColor: iconColor,
                 onPressed: activeFontSize == _defaultFontSize
                     ? null
                     : () => _resetFontSize(manager),
@@ -314,6 +328,7 @@ class _TerminalTabViewState extends State<TerminalTabView>
               _toolButton(
                 tooltip: '导出 log',
                 icon: Icons.ios_share,
+                iconColor: iconColor,
                 onPressed: () => _exportActiveLog(context, manager),
               ),
             ],
@@ -327,6 +342,7 @@ class _TerminalTabViewState extends State<TerminalTabView>
     required String tooltip,
     required IconData icon,
     required VoidCallback? onPressed,
+    Color? iconColor,
   }) {
     // 水玻璃下工具条按键带按压形变 / 水光；其它样式原样返回。
     return WaterGlassInteractive(
@@ -335,7 +351,7 @@ class _TerminalTabViewState extends State<TerminalTabView>
       enabled: onPressed != null,
       child: IconButton(
         tooltip: tooltip,
-        icon: Icon(icon, size: 21),
+        icon: Icon(icon, size: 21, color: iconColor),
         visualDensity: VisualDensity.compact,
         padding: EdgeInsets.zero,
         constraints: const BoxConstraints(minWidth: 38, minHeight: 38),

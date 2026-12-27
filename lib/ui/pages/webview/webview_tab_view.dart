@@ -222,9 +222,11 @@ class _WebViewTabViewState extends State<WebViewTabView>
     final hasTabs = manager.tabs.isNotEmpty;
     final controller = hasTabs ? manager.tabs[activeIndex].controller : null;
     final syncWithNavBar = homeController.syncToolbarWithNavBar;
+    final waterGlass = homeController.glassStyle.value == 5;
+    final iconColor = waterGlass ? Colors.black : null;
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
-      // 仅米色 / 选中颜色同步时与底部导航栏同步；其他风格保持原卡片玻璃效果。
+      // 水玻璃下与底部导航栏同步模糊度，其它风格保持原卡片玻璃效果。
       child: GlassPanel(
         chrome: syncWithNavBar,
         borderRadius: BorderRadius.circular(18),
@@ -232,6 +234,9 @@ class _WebViewTabViewState extends State<WebViewTabView>
         blur: syncWithNavBar
             ? homeController.glassNavBlurSigma
             : homeController.glassBlurSigma,
+        // 水玻璃下工具栏小卡片与顶栏/底部导航保持同一套按压抖动效果，
+        // 并同步受防抖动开关控制；其它玻璃风格不附加包装层。
+        waterPress: WaterGlassPressKind.card,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 4),
           child: Row(
@@ -242,7 +247,7 @@ class _WebViewTabViewState extends State<WebViewTabView>
                 enabled: controller != null,
                 child: IconButton(
                   tooltip: '后退',
-                  icon: const Icon(Icons.chevron_left),
+                  icon: Icon(Icons.chevron_left, color: iconColor),
                   onPressed: controller == null
                       ? null
                       : () => controller.goBack(),
@@ -254,7 +259,7 @@ class _WebViewTabViewState extends State<WebViewTabView>
                 enabled: controller != null,
                 child: IconButton(
                   tooltip: '前进',
-                  icon: const Icon(Icons.chevron_right),
+                  icon: Icon(Icons.chevron_right, color: iconColor),
                   onPressed: controller == null
                       ? null
                       : () => controller.goForward(),
@@ -266,7 +271,7 @@ class _WebViewTabViewState extends State<WebViewTabView>
                 glowClipRadius: 22,
                 child: IconButton(
                   tooltip: '新建标签页',
-                  icon: const Icon(Icons.add),
+                  icon: Icon(Icons.add, color: iconColor),
                   onPressed: () => manager.beginEditNew(),
                 ),
               ),
@@ -277,7 +282,7 @@ class _WebViewTabViewState extends State<WebViewTabView>
                 enabled: controller != null,
                 child: IconButton(
                   tooltip: '在浏览器中打开',
-                  icon: const Icon(Icons.open_in_browser),
+                  icon: Icon(Icons.open_in_browser, color: iconColor),
                   onPressed: controller == null
                       ? null
                       : () => _openExternal(manager.tabs[activeIndex].url),
@@ -288,7 +293,7 @@ class _WebViewTabViewState extends State<WebViewTabView>
                 glowClipRadius: 22,
                 child: IconButton(
                   tooltip: '收起工具栏',
-                  icon: const Icon(Icons.close, size: 20),
+                  icon: Icon(Icons.close, size: 20, color: iconColor),
                   onPressed: () =>
                       homeController.webviewToolbarVisible.value = false,
                 ),

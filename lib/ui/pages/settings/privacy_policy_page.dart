@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../core/config/ui_preferences.dart';
 import '../../controllers/terminal_controller.dart';
 import '../../widgets/glass_panel.dart';
+import '../../widgets/water_glass_effects.dart';
 
 /// 隐私政策页。
 ///
@@ -50,10 +51,14 @@ class _PrivacyPolicyPageState extends State<PrivacyPolicyPage> {
           appBar: AppBar(
             backgroundColor: Colors.transparent,
             surfaceTintColor: Colors.transparent,
-            leading: IconButton(
-              tooltip: '返回',
-              icon: const Icon(Icons.arrow_back),
-              onPressed: () => Navigator.of(context).pop(),
+            leading: WaterGlassInteractive(
+              kind: WaterGlassPressKind.icon,
+              glowClipRadius: 22,
+              child: IconButton(
+                tooltip: '返回',
+                icon: const Icon(Icons.arrow_back),
+                onPressed: () => Navigator.of(context).pop(),
+              ),
             ),
             title: const Text('隐私政策'),
             elevation: 0,

@@ -31,7 +31,8 @@ class HomeController extends GetxController {
   /// 主页卡片模糊度（独立于「二层卡片模糊」，仅作用于主页 Lua 卡片），默认 0。
   final RxDouble homeCardBlurAmount = 0.0.obs;
 
-  /// 防抖动开关（默认关闭）：开启后非水玻璃/毛玻璃风格上下拉升不抖动。
+  /// 防抖动开关（默认关闭）：开启后非水玻璃/毛玻璃风格上下拉升不抖动，
+  /// 同时关闭水玻璃卡片与按键的按压晃动 / 回弹动效。
   final RxBool antiShakeEnabled = false.obs;
 
   /// 顶部 / 底部导航栏模糊度，与二层卡片模糊独立，默认 0。
@@ -183,6 +184,7 @@ class HomeController extends GetxController {
           .firstOrNull;
       if (key != null) {
         _spawnTabIds.remove(key);
+        _spawnGenerations[key] = (_spawnGenerations[key] ?? 0) + 1;
         _setSpawnRunning(key, false);
         _spawnExitCallbacks.remove(key)?.call();
       }
@@ -481,7 +483,8 @@ class HomeController extends GetxController {
       final name = entity.path.split(Platform.pathSeparator).last;
       if (name == Config.ubuntuFileName) continue;
       if (name == '${Config.ubuntuFileName}.part' ||
-          (name.startsWith('ubuntu-noble-') &&
+          ((name.startsWith('ubuntu-resolute-') ||
+                  name.startsWith('ubuntu-noble-')) &&
               (name.endsWith('.tar.xz') || name.endsWith('.tar.gz')))) {
         try {
           entity.deleteSync();
@@ -516,6 +519,7 @@ class HomeController extends GetxController {
   final Map<String, bool> spawnRunning = {};
   final Map<String, String> _spawnTabIds = {};
   final Map<String, void Function()> _spawnExitCallbacks = {};
+  final Map<String, int> _spawnGenerations = {};
 
   bool isSpawnRunning(String key) => spawnRunning[key] == true;
 
@@ -527,47 +531,83 @@ class HomeController extends GetxController {
 
   /// 原语: 在容器内运行一条(可长驻)命令, 流式输出到新终端 tab。
   /// key 非空时跟踪运行态 (标签活着=运行中; 命令退出或标签被关=停止)。
+  /// 运行态在准备环境**之前**就置为 true, 避免复制/解压期间 UI 仍显示未启动
+  /// 而进度与终端输出不一致 (同时防止重复点击触发重复安装)。
   Future<void> spawnContainer(
     String command, {
     String title = '容器任务',
     String? key,
     void Function()? onExit,
   }) async {
-    await ensureContainerScripts();
-    const marker = '__SPAWN_DONE__';
-    // 进入 ubuntu 后先 clear 清掉 install_ubuntu / proot 登录的 bootstrap 噪声,
-    // 再跑真正的命令 (clear 作为 login_ubuntu 命令的第一句, 在 ubuntu 内执行)。
-    final cleaned = 'clear\n$command';
-    final tabId = await terminalTabManager.addCommandTerminalTab(
-      title: title,
-      command:
-          'source ${RuntimeEnvir.homePath}/common.sh\n'
-          'install_ubuntu\n'
-          'login_ubuntu ${_shellSingleQuote(cleaned)}\n'
-          'echo $marker\n',
-      onDoneMarker: marker,
-      onCommandDone: () {
-        if (key != null) {
-          _spawnTabIds.remove(key);
-          _spawnExitCallbacks.remove(key);
-        }
+    final gen = key == null ? 0 : ((_spawnGenerations[key] ?? 0) + 1);
+    if (key != null) {
+      _spawnGenerations[key] = gen;
+      if (onExit != null) _spawnExitCallbacks[key] = onExit;
+      _setSpawnRunning(key, true);
+    }
+    bool isCurrent() => key == null || _spawnGenerations[key] == gen;
+    var finished = false;
+    void finish() {
+      if (finished) return;
+      finished = true;
+      if (key != null) {
+        if (!isCurrent()) return;
+        _spawnTabIds.remove(key);
+        _spawnExitCallbacks.remove(key);
+        _setSpawnRunning(key, false);
+      }
+      onExit?.call();
+    }
+
+    try {
+      await ensureContainerScripts();
+      // 准备环境期间可能已被 stopSpawn / 关闭标签取消: 不再创建终端标签。
+      if (!isCurrent() || finished) return;
+      const marker = '__SPAWN_DONE__';
+      // 进入 ubuntu 后先 clear 清掉 install_ubuntu / proot 登录的 bootstrap 噪声,
+      // 再跑真正的命令 (clear 作为 login_ubuntu 命令的第一句, 在 ubuntu 内执行)。
+      final cleaned = 'clear\n$command';
+      final tabId = await terminalTabManager.addCommandTerminalTab(
+        title: title,
+        command:
+            'source ${RuntimeEnvir.homePath}/common.sh\n'
+            'install_ubuntu\n'
+            'login_ubuntu ${_shellSingleQuote(cleaned)}\n'
+            'printf \'\\n$marker\\n\'\n',
+        onDoneMarker: marker,
+        onCommandDone: finish,
+      );
+      if (tabId.isEmpty) {
+        finish();
+        return;
+      }
+      if (key != null && isCurrent() && !finished) {
+        _spawnTabIds[key] = tabId;
+      }
+    } catch (e) {
+      if (key != null && isCurrent() && !finished) {
+        finished = true;
+        _spawnTabIds.remove(key);
+        _spawnExitCallbacks.remove(key);
         _setSpawnRunning(key, false);
         onExit?.call();
-      },
-    );
-    if (key != null && tabId.isNotEmpty) {
-      _spawnTabIds[key] = tabId;
-      if (onExit != null) _spawnExitCallbacks[key] = onExit;
+      } else if (key == null && !finished) {
+        finished = true;
+        onExit?.call();
+      }
+      rethrow;
     }
-    _setSpawnRunning(key, true);
   }
 
   /// 停止 key 对应的 spawn (关闭其终端 tab 并 kill 进程)。
   void stopSpawn(String key) {
+    // 使旧的 onDone 回调失效, 避免关闭标签后旧回调再次写运行态/触发回调。
+    _spawnGenerations[key] = (_spawnGenerations[key] ?? 0) + 1;
     final id = _spawnTabIds.remove(key);
-    _spawnExitCallbacks.remove(key)?.call();
-    if (id != null) terminalTabManager.closeTabById(id);
+    final cb = _spawnExitCallbacks.remove(key);
     _setSpawnRunning(key, false);
+    if (id != null) terminalTabManager.closeTabById(id);
+    cb?.call();
   }
 
   /// 新建一个交互式终端标签页 (进入容器 bash)。

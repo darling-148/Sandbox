@@ -201,14 +201,23 @@ class TerminalTabManager extends GetxController {
         onCommandDone?.call();
       }
 
+      // 滚动保留一小段尾部输出, 用于跨 chunk 识别完成标记 (标记可能被
+      // UTF-8/PTY 分片拆开, 只看单个事件会漏判导致 UI 永远停在"安装中")。
+      var doneTail = '';
       newTab._ptySubscription = newPty.output
           .cast<List<int>>()
           .transform(const Utf8Decoder(allowMalformed: true))
           .listen((event) {
         newTab.appendLog(event);
         newTerminal.write(event);
-        if (onDoneMarker != null && _containsDoneMarker(event, onDoneMarker)) {
-          notifyDone();
+        if (onDoneMarker != null && !doneNotified) {
+          doneTail = _stripAnsi(doneTail + event);
+          if (doneTail.length > 2048) {
+            doneTail = doneTail.substring(doneTail.length - 1024);
+          }
+          if (_containsDoneMarker(doneTail, onDoneMarker)) {
+            notifyDone();
+          }
         }
       }, onDone: notifyDone, onError: (_) => notifyDone());
 
@@ -227,8 +236,12 @@ class TerminalTabManager extends GetxController {
     if (idx >= 0) closeTab(idx);
   }
 
-  bool _containsDoneMarker(String event, String marker) {
-    final normalized = event.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+  String _stripAnsi(String text) {
+    return text.replaceAll(RegExp(r'\x1B\[[0-9;?]*[ -/]*[@-~]'), '');
+  }
+
+  bool _containsDoneMarker(String text, String marker) {
+    final normalized = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
     return normalized.split('\n').any((line) => line.trim() == marker);
   }
 

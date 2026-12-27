@@ -475,6 +475,20 @@ class TerminalViewState extends State<TerminalView> {
       position.jumpTo(position.maxScrollExtent);
     }
   }
+
+  /// 切回终端页 / 切换终端标签 / 回到前台时调用:
+  /// 重置自动跟随并立刻滚动到底部, 同时强制重绘, 避免停在旧画面。
+  void scrollToBottom() {
+    final ctx = _viewportKey.currentContext;
+    final ro = ctx?.findRenderObject();
+    if (ro is RenderTerminal) {
+      ro.resetToBottom();
+    }
+    final position = _scrollableKey.currentState?.position;
+    if (position != null && position.hasContentDimensions) {
+      position.jumpTo(position.maxScrollExtent);
+    }
+  }
 }
 
 class _TerminalView extends LeafRenderObjectWidget {

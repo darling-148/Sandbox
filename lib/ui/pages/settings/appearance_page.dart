@@ -6,6 +6,7 @@ import '../../../core/config/ui_preferences.dart';
 import '../../controllers/terminal_controller.dart';
 import '../../widgets/glass_panel.dart';
 import '../../widgets/sync_black_font_style.dart';
+import '../../widgets/water_glass_effects.dart';
 
 /// 外观设置页。
 ///
@@ -173,7 +174,7 @@ class _AppearanceSettingsPageState extends State<AppearanceSettingsPage> {
       _home.glassStyle.value;
       _home.antiShakeEnabled.value;
       _home.navSelectionColor.value;
-      return BubbleBackground(
+      final page = BubbleBackground(
         imagePath: _home.homeBackgroundPath.value,
         child: Scaffold(
           backgroundColor: Colors.transparent,
@@ -181,10 +182,14 @@ class _AppearanceSettingsPageState extends State<AppearanceSettingsPage> {
             backgroundColor: Colors.transparent,
             surfaceTintColor: Colors.transparent,
             foregroundColor: Colors.black,
-            leading: IconButton(
-              tooltip: '返回',
-              icon: const Icon(Icons.arrow_back),
-              onPressed: () => Navigator.of(context).pop(),
+            leading: WaterGlassInteractive(
+              kind: WaterGlassPressKind.icon,
+              glowClipRadius: 22,
+              child: IconButton(
+                tooltip: '返回',
+                icon: const Icon(Icons.arrow_back),
+                onPressed: () => Navigator.of(context).pop(),
+              ),
             ),
             title: Text('外观设置', style: TextStyle(color: _ink)),
             elevation: 0,
@@ -216,6 +221,10 @@ class _AppearanceSettingsPageState extends State<AppearanceSettingsPage> {
           ),
         ),
       );
+      if (_home.glassStyle.value == 5) {
+        return withoutGlassTapFlash(context, page);
+      }
+      return page;
     });
   }
 
@@ -304,6 +313,7 @@ class _AppearanceSettingsPageState extends State<AppearanceSettingsPage> {
         opacity: _home.cardGlassOpacity.value,
         blur: _home.glassHomeCardBlurSigma,
         homeCard: true,
+        waterPress: WaterGlassPressKind.card,
         child: Material(
           type: MaterialType.transparency,
           child: InkWell(
@@ -387,12 +397,16 @@ class _AppearanceSettingsPageState extends State<AppearanceSettingsPage> {
               child: Material(
                 color: Colors.black38,
                 shape: const CircleBorder(),
-                child: InkWell(
-                  customBorder: const CircleBorder(),
-                  onTap: onRemove,
-                  child: const Padding(
-                    padding: EdgeInsets.all(4),
-                    child: Icon(Icons.close, size: 16, color: Colors.white),
+                child: WaterGlassInteractive(
+                  kind: WaterGlassPressKind.icon,
+                  glowClipRadius: 12,
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: onRemove,
+                    child: const Padding(
+                      padding: EdgeInsets.all(4),
+                      child: Icon(Icons.close, size: 16, color: Colors.white),
+                    ),
                   ),
                 ),
               ),
@@ -429,10 +443,13 @@ class _AppearanceSettingsPageState extends State<AppearanceSettingsPage> {
     final active = Theme.of(context).colorScheme.primary;
     return SizedBox(
       width: width,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: AnimatedContainer(
+      child: WaterGlassInteractive(
+        kind: WaterGlassPressKind.tile,
+        glowClipRadius: 16,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(16),
+          child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
           clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
@@ -471,7 +488,8 @@ class _AppearanceSettingsPageState extends State<AppearanceSettingsPage> {
                     ),
                   ),
                 ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -491,6 +509,7 @@ class _AppearanceSettingsPageState extends State<AppearanceSettingsPage> {
           opacity: c.cardGlassOpacity.value,
           blur: c.glassHomeCardBlurSigma,
           homeCard: true,
+          waterPress: WaterGlassPressKind.card,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -544,6 +563,7 @@ class _AppearanceSettingsPageState extends State<AppearanceSettingsPage> {
           opacity: c.cardGlassOpacity.value,
           blur: c.glassHomeCardBlurSigma,
           homeCard: true,
+          waterPress: WaterGlassPressKind.card,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -558,7 +578,7 @@ class _AppearanceSettingsPageState extends State<AppearanceSettingsPage> {
                 onSelected: (i) => _applyStyle(_styleOrder[i]),
                 wrap: true,
               ),
-              if (_styleIndex != 5 && _styleIndex != 6) ...[
+              if (_styleIndex != 6) ...[
                 const SizedBox(height: 10),
                 Row(
                   children: [
@@ -572,9 +592,13 @@ class _AppearanceSettingsPageState extends State<AppearanceSettingsPage> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    Switch(
-                      value: c.antiShakeEnabled.value,
-                      onChanged: c.setAntiShakeEnabled,
+                    WaterGlassInteractive(
+                      kind: WaterGlassPressKind.chip,
+                      glowClipRadius: 20,
+                      child: Switch(
+                        value: c.antiShakeEnabled.value,
+                        onChanged: c.setAntiShakeEnabled,
+                      ),
                     ),
                   ],
                 ),
@@ -821,45 +845,49 @@ class _AppearanceSettingsPageState extends State<AppearanceSettingsPage> {
 
     Widget chip(int i) {
       final selected = selectedIndex == i;
-      return GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () => onSelected(i),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          padding: EdgeInsets.symmetric(
-            vertical: 10,
-            horizontal: compact ? 4 : 6,
-          ),
-          decoration: BoxDecoration(
-            color: selected
-                ? active.withValues(alpha: fillAlpha)
-                : Colors.white.withValues(alpha: 0.05),
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: selected
-                  ? active.withValues(alpha: borderAlpha)
-                  : Colors.black12,
-              width: selected ? 1.4 : 1,
+      return WaterGlassInteractive(
+        kind: WaterGlassPressKind.chip,
+        glowClipRadius: 20,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => onSelected(i),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            padding: EdgeInsets.symmetric(
+              vertical: 10,
+              horizontal: compact ? 4 : 6,
             ),
-            boxShadow: selected
-                ? [
-                    BoxShadow(
-                      color: active.withValues(alpha: 0.18),
-                      blurRadius: 10,
-                      offset: const Offset(0, 4),
-                    ),
-                  ]
-                : null,
-          ),
-          child: Text(
-            items[i],
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: compact ? 10.5 : 12,
-              fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-              color: _ink,
+            decoration: BoxDecoration(
+              color: selected
+                  ? active.withValues(alpha: fillAlpha)
+                  : Colors.white.withValues(alpha: 0.05),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: selected
+                    ? active.withValues(alpha: borderAlpha)
+                    : Colors.black12,
+                width: selected ? 1.4 : 1,
+              ),
+              boxShadow: selected
+                  ? [
+                      BoxShadow(
+                        color: active.withValues(alpha: 0.18),
+                        blurRadius: 10,
+                        offset: const Offset(0, 4),
+                      ),
+                    ]
+                  : null,
+            ),
+            child: Text(
+              items[i],
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: compact ? 10.5 : 12,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                color: _ink,
+              ),
             ),
           ),
         ),

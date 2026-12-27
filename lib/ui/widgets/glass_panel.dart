@@ -9,6 +9,10 @@ import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
 import '../../core/config/ui_preferences.dart';
 import 'top_bar_style.dart';
+import 'water_glass_effects.dart';
+
+export 'water_glass_effects.dart'
+    show glassTapFlashFreeTheme, glassTapOverlayColor, withoutGlassTapFlash;
 
 /// 统一处理内置资源图与本地文件背景，避免各页面重复判断。
 Widget appBackgroundImage(
@@ -94,21 +98,6 @@ class BubbleBackground extends StatelessWidget {
   }
 }
 
-/// 去除玻璃上点击行 / 跳转项的 Material 水波纹与高亮闪底，
-/// 保留原有布局与点击回调，避免点击玻璃卡片里的列表项时闪出一层白底。
-Widget withoutGlassTapFlash(BuildContext context, Widget child) {
-  return Theme(
-    data: Theme.of(context).copyWith(
-      splashColor: Colors.transparent,
-      highlightColor: Colors.transparent,
-      hoverColor: Colors.transparent,
-      focusColor: Colors.transparent,
-      splashFactory: NoSplash.splashFactory,
-    ),
-    child: child,
-  );
-}
-
 /// 玻璃面板的底色（与 [GlassPanel] 内部算法保持一致，供自绘卡片复用）。
 Color glassPanelTint(BuildContext context, double opacity) {
   final theme = Theme.of(context);
@@ -148,6 +137,14 @@ class GlassPanel extends StatelessWidget {
   /// （例如二级弹窗固定使用 4 = 通透玻璃）。
   final int? materialStyle;
 
+  /// 水玻璃（全局样式 5）下的交互形态：按下缩放 / 果冻晃动 / 触摸水光。
+  ///
+  /// 为 null 时不附加动效；非水玻璃样式下始终忽略，保持原布局与命中区。
+  final WaterGlassPressKind? waterPress;
+
+  /// 可选：覆盖水玻璃触摸辉光的默认水蓝色。
+  final Color? waterGlowColor;
+
   const GlassPanel({
     super.key,
     required this.child,
@@ -160,6 +157,8 @@ class GlassPanel extends StatelessWidget {
     this.liveRefraction = true,
     this.homeCard = false,
     this.materialStyle,
+    this.waterPress,
+    this.waterGlowColor,
   });
 
   @override
@@ -170,6 +169,8 @@ class GlassPanel extends StatelessWidget {
     return Obx(() {
       final home = homeControllerOrNull();
       final style = home?.glassStyle.value ?? UiPreferences.glassStyle;
+      final antiShake =
+          home?.antiShakeEnabled.value ?? UiPreferences.antiShakeEnabled;
       final borderStrength =
           home?.glassBorderStrength.value ?? UiPreferences.glassBorderStrength;
       final depth = home?.glassDepth.value ?? UiPreferences.glassDepth;
@@ -237,9 +238,16 @@ class GlassPanel extends StatelessWidget {
       final glassChild = padding == null
           ? child
           : Padding(padding: padding!, child: child);
+      // 水玻璃（全局样式 5）：删除面板内所有 Material 点击水波纹 / 高亮 /
+      // overlayColor 白底。深色玻璃的自定义 Theme 会覆盖外层主题，因此必须
+      // 在深色 Theme 的 data 上同样清理；其它样式保持原 Material 交互不变。
+      final flashFree = style == 5;
+      final darkBase = material.dark ? _darkGlassThemeOf(context) : null;
       final themedChild = material.dark
           ? Theme(
-              data: _darkGlassThemeOf(context),
+              data: flashFree
+                  ? glassTapFlashFreeTheme(darkBase!)
+                  : darkBase!,
               child: DefaultTextStyle.merge(
                 style: const TextStyle(color: Colors.white),
                 child: IconTheme.merge(
@@ -248,24 +256,48 @@ class GlassPanel extends StatelessWidget {
                 ),
               ),
             )
-          : glassChild;
+          : (flashFree ? withoutGlassTapFlash(context, glassChild) : glassChild);
 
       final radius = _uniformRadius(borderRadius);
+      // 水玻璃专属动效：仅在全局玻璃类型为 5 且调用方标记了交互形态时挂载。
+      // 其它样式不增加任何包装层，布局、命中区、Material 交互与性能行为不变。
+      final waterKind = style == 5 ? waterPress : null;
+      final panelContent = waterKind == null
+          ? themedChild
+          : WaterGlassGlow(
+              kind: waterKind,
+              borderRadius: borderRadius,
+              glowColor: waterGlowColor,
+              child: themedChild,
+            );
+      Widget withWater(Widget panel) {
+        if (waterKind == null) return panel;
+        return WaterGlassPress(
+          kind: waterKind,
+          // 防抖动开关同步关闭水玻璃卡片的按压倾斜 / 拉伸 / 回弹动效。
+          enabled: !antiShake,
+          cornerRadius: radius ?? 18,
+          child: panel,
+        );
+      }
+
       if (radius == null) {
         // 非等比圆角（如底部抽屉只圆上两角）无法用单一 squircle 表达，
         // 保留旧的高斯模糊实现，视觉与交互都不受影响。
-        return _GlassDepthScope(
-          depth: parentDepth + 1,
-          child: _buildLegacyPanel(
-            context,
-            material: material,
-            normalizedOpacity: normalizedOpacity,
-            blurSigma: panelBlurSigma,
-            panelColor: tint,
-            content: themedChild,
-            borderStrength: borderStrength,
-            depth: depth,
-            refraction: refraction,
+        return withWater(
+          _GlassDepthScope(
+            depth: parentDepth + 1,
+            child: _buildLegacyPanel(
+              context,
+              material: material,
+              normalizedOpacity: normalizedOpacity,
+              blurSigma: panelBlurSigma,
+              panelColor: tint,
+              content: panelContent,
+              borderStrength: borderStrength,
+              depth: depth,
+              refraction: refraction,
+            ),
           ),
         );
       }
@@ -326,16 +358,18 @@ class GlassPanel extends StatelessWidget {
             saturation: saturation.clamp(0.0, 2.0).toDouble(),
             chromaticAberration: 0.0,
           );
-          return _GlassDepthScope(
-            depth: parentDepth + 1,
-            child: _RealGlassScope(
-              depth: glassDepth + 1,
-              child: LightweightLiquidGlass(
-                shape: LiquidRoundedSuperellipse(borderRadius: radius),
-                settings: secondSettings,
-                borderStrength: borderStrength,
-                realism: passThrough.realism,
-                child: themedChild,
+          return withWater(
+            _GlassDepthScope(
+              depth: parentDepth + 1,
+              child: _RealGlassScope(
+                depth: glassDepth + 1,
+                child: LightweightLiquidGlass(
+                  shape: LiquidRoundedSuperellipse(borderRadius: radius),
+                  settings: secondSettings,
+                  borderStrength: borderStrength,
+                  realism: passThrough.realism,
+                  child: panelContent,
+                ),
               ),
             ),
           );
@@ -371,28 +405,30 @@ class GlassPanel extends StatelessWidget {
           chromaticAberration:
               material.dispersion.clamp(0.0, 0.20).toDouble(),
         );
-        return _GlassDepthScope(
-          depth: parentDepth + 1,
-          child: LiquidGlass.withOwnLayer(
-            shape: LiquidRoundedSuperellipse(borderRadius: radius),
-            settings: realSettings,
-            clipBehavior: Clip.antiAlias,
-            // 统一描出玻璃边界：实时折射管线本身只负责背景折光，
-            // 这里按同一套玻璃参数补上外圈高光棱边，保持顶层玻璃一致的轮廓。
-            child: _RealGlassScope(
-              depth: glassDepth + 1,
-              child: CustomPaint(
-                foregroundPainter: _GlassRimPainter(
-                  radius: radius,
-                  depth: depth,
-                  borderScale: material.borderScale,
-                  borderStrength: borderStrength,
-                  highlightScale: material.highlightScale,
-                  refraction: refraction,
-                  normalizedOpacity: normalizedOpacity,
-                  nested: false,
+        return withWater(
+          _GlassDepthScope(
+            depth: parentDepth + 1,
+            child: LiquidGlass.withOwnLayer(
+              shape: LiquidRoundedSuperellipse(borderRadius: radius),
+              settings: realSettings,
+              clipBehavior: Clip.antiAlias,
+              // 统一描出玻璃边界：实时折射管线本身只负责背景折光，
+              // 这里按同一套玻璃参数补上外圈高光棱边，保持顶层玻璃一致的轮廓。
+              child: _RealGlassScope(
+                depth: glassDepth + 1,
+                child: CustomPaint(
+                  foregroundPainter: _GlassRimPainter(
+                    radius: radius,
+                    depth: depth,
+                    borderScale: material.borderScale,
+                    borderStrength: borderStrength,
+                    highlightScale: material.highlightScale,
+                    refraction: refraction,
+                    normalizedOpacity: normalizedOpacity,
+                    nested: false,
+                  ),
+                  child: panelContent,
                 ),
-                child: themedChild,
               ),
             ),
           ),
@@ -417,16 +453,18 @@ class GlassPanel extends StatelessWidget {
             material.dispersion.clamp(0.0, 0.2).toDouble(),
       );
 
-      return _GlassDepthScope(
-        depth: parentDepth + 1,
-        child: LightweightLiquidGlass(
-          shape: LiquidRoundedSuperellipse(borderRadius: radius),
-          settings: settings,
-          // 外形边界强度：0 时完全去掉描边高光，只保留玻璃底色。
-          borderStrength: borderStrength,
-          // 厚玻璃真实感（倒角折光 / 色散 / 内侧阴影 / 底部焦散）。
-          realism: material.realism,
-          child: themedChild,
+      return withWater(
+        _GlassDepthScope(
+          depth: parentDepth + 1,
+          child: LightweightLiquidGlass(
+            shape: LiquidRoundedSuperellipse(borderRadius: radius),
+            settings: settings,
+            // 外形边界强度：0 时完全去掉描边高光，只保留玻璃底色。
+            borderStrength: borderStrength,
+            // 厚玻璃真实感（倒角折光 / 色散 / 内侧阴影 / 底部焦散）。
+            realism: material.realism,
+            child: panelContent,
+          ),
         ),
       );
     });
@@ -887,6 +925,9 @@ class GlassButtonSurface extends StatelessWidget {
   /// 是否属于顶部 / 底部导航栏内的气泡（见 [GlassPanel.chrome]）。
   final bool chrome;
 
+  /// 可选：水玻璃（全局样式 5）下的交互形态；默认不附加动效。
+  final WaterGlassPressKind? waterPress;
+
   const GlassButtonSurface({
     super.key,
     required this.child,
@@ -895,6 +936,7 @@ class GlassButtonSurface extends StatelessWidget {
     this.blur = 18,
     this.color,
     this.chrome = false,
+    this.waterPress,
   });
 
   @override
@@ -905,6 +947,7 @@ class GlassButtonSurface extends StatelessWidget {
       blur: blur,
       color: color,
       chrome: chrome,
+      waterPress: waterPress,
       child: child,
     );
   }
@@ -1027,6 +1070,8 @@ class GlassDialogCard extends StatelessWidget {
             blur: 0,
             materialStyle: waterGlassFallback ? 4 : null,
             liveRefraction: !waterGlassFallback,
+            // 水玻璃下弹窗卡片获得按压缩放 / 倾斜 / 水光扫过效果。
+            waterPress: WaterGlassPressKind.card,
             child: child,
           ),
         ],
@@ -1066,6 +1111,9 @@ class GlassAppBar extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 6),
           opacity: opacity,
           blur: blur,
+          // 水玻璃下顶栏与卡片保持同一套按压倾斜 / 拉伸 / 回弹动效，
+          // 并同步受防抖动开关控制；其它玻璃风格不附加额外包装层。
+          waterPress: WaterGlassPressKind.card,
           child: MediaQuery.withNoTextScaling(
             child: IconTheme(
               data: const IconThemeData(size: kTopBarIconSize),
@@ -1075,9 +1123,16 @@ class GlassAppBar extends StatelessWidget {
                 // 深色玻璃下文字/图标自动为白色。
                 child: Builder(
                   builder: (inner) {
+                    // 顶栏图标按键统一带水玻璃按压晃动 / 圆形水光；
+                    // 非水玻璃样式下原样返回，不改变尺寸与布局。
+                    Widget waterIcon(Widget child) => WaterGlassInteractive(
+                      kind: WaterGlassPressKind.icon,
+                      glowClipRadius: kTopBubbleSize / 2,
+                      child: child,
+                    );
                     return Row(
                       children: [
-                        if (leading != null) leading!,
+                        if (leading != null) waterIcon(leading!),
                         if (leading != null) const SizedBox(width: 4),
                         Expanded(
                           child: Padding(
@@ -1094,12 +1149,13 @@ class GlassAppBar extends StatelessWidget {
                                 ),
                                 if (titleSuffix != null)
                                   const SizedBox(width: 4),
-                                if (titleSuffix != null) titleSuffix!,
+                                if (titleSuffix != null)
+                                  waterIcon(titleSuffix!),
                               ],
                             ),
                           ),
                         ),
-                        ...actions,
+                        for (final action in actions) waterIcon(action),
                       ],
                     );
                   },

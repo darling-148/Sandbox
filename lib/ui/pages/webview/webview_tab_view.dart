@@ -7,6 +7,7 @@ import '../../controllers/terminal_controller.dart';
 import '../../controllers/webview_tab_manager.dart';
 import '../../widgets/glass_panel.dart';
 import '../../widgets/tab_strip.dart';
+import '../../widgets/water_glass_effects.dart';
 import '../love/love_game_view.dart';
 
 /// 通用 WebUI 多标签视图: 与终端标签视图对等。
@@ -126,17 +127,21 @@ class _WebViewTabViewState extends State<WebViewTabView>
               onClose: (i) => manager.closeTab(i),
               onReorder: (o, n) => manager.reorder(o, n),
               trailing: [
-                hasTabs
-                    ? IconButton(
-                        tooltip: '刷新',
-                        icon: const Icon(Icons.refresh, size: 22),
-                        onPressed: () => manager.refresh(activeIndex),
-                      )
-                    : IconButton(
-                        tooltip: '新建 WebUI',
-                        icon: const Icon(Icons.add, size: 22),
-                        onPressed: () => manager.beginEditNew(),
-                      ),
+                WaterGlassInteractive(
+                  kind: WaterGlassPressKind.icon,
+                  glowClipRadius: 22,
+                  child: hasTabs
+                      ? IconButton(
+                          tooltip: '刷新',
+                          icon: const Icon(Icons.refresh, size: 22),
+                          onPressed: () => manager.refresh(activeIndex),
+                        )
+                      : IconButton(
+                          tooltip: '新建 WebUI',
+                          icon: const Icon(Icons.add, size: 22),
+                          onPressed: () => manager.beginEditNew(),
+                        ),
+                ),
               ],
             ),
           Expanded(
@@ -188,15 +193,23 @@ class _WebViewTabViewState extends State<WebViewTabView>
                   onSubmitted: (v) => manager.commitEdit(v),
                 ),
               ),
-              IconButton(
-                tooltip: '确定',
-                icon: const Icon(Icons.check, size: 20),
-                onPressed: () => manager.commitEdit(_urlCtl.text),
+              WaterGlassInteractive(
+                kind: WaterGlassPressKind.icon,
+                glowClipRadius: 22,
+                child: IconButton(
+                  tooltip: '确定',
+                  icon: const Icon(Icons.check, size: 20),
+                  onPressed: () => manager.commitEdit(_urlCtl.text),
+                ),
               ),
-              IconButton(
-                tooltip: '取消',
-                icon: const Icon(Icons.close, size: 20),
-                onPressed: () => manager.cancelEdit(),
+              WaterGlassInteractive(
+                kind: WaterGlassPressKind.icon,
+                glowClipRadius: 22,
+                child: IconButton(
+                  tooltip: '取消',
+                  icon: const Icon(Icons.close, size: 20),
+                  onPressed: () => manager.cancelEdit(),
+                ),
               ),
             ],
           ),
@@ -223,39 +236,62 @@ class _WebViewTabViewState extends State<WebViewTabView>
           padding: const EdgeInsets.symmetric(horizontal: 4),
           child: Row(
             children: [
-              IconButton(
-                tooltip: '后退',
-                icon: const Icon(Icons.chevron_left),
-                onPressed: controller == null
-                    ? null
-                    : () => controller.goBack(),
+              WaterGlassInteractive(
+                kind: WaterGlassPressKind.icon,
+                glowClipRadius: 22,
+                enabled: controller != null,
+                child: IconButton(
+                  tooltip: '后退',
+                  icon: const Icon(Icons.chevron_left),
+                  onPressed: controller == null
+                      ? null
+                      : () => controller.goBack(),
+                ),
               ),
-              IconButton(
-                tooltip: '前进',
-                icon: const Icon(Icons.chevron_right),
-                onPressed: controller == null
-                    ? null
-                    : () => controller.goForward(),
+              WaterGlassInteractive(
+                kind: WaterGlassPressKind.icon,
+                glowClipRadius: 22,
+                enabled: controller != null,
+                child: IconButton(
+                  tooltip: '前进',
+                  icon: const Icon(Icons.chevron_right),
+                  onPressed: controller == null
+                      ? null
+                      : () => controller.goForward(),
+                ),
               ),
               const Spacer(),
-              IconButton(
-                tooltip: '新建标签页',
-                icon: const Icon(Icons.add),
-                onPressed: () => manager.beginEditNew(),
+              WaterGlassInteractive(
+                kind: WaterGlassPressKind.icon,
+                glowClipRadius: 22,
+                child: IconButton(
+                  tooltip: '新建标签页',
+                  icon: const Icon(Icons.add),
+                  onPressed: () => manager.beginEditNew(),
+                ),
               ),
               const Spacer(),
-              IconButton(
-                tooltip: '在浏览器中打开',
-                icon: const Icon(Icons.open_in_browser),
-                onPressed: controller == null
-                    ? null
-                    : () => _openExternal(manager.tabs[activeIndex].url),
+              WaterGlassInteractive(
+                kind: WaterGlassPressKind.icon,
+                glowClipRadius: 22,
+                enabled: controller != null,
+                child: IconButton(
+                  tooltip: '在浏览器中打开',
+                  icon: const Icon(Icons.open_in_browser),
+                  onPressed: controller == null
+                      ? null
+                      : () => _openExternal(manager.tabs[activeIndex].url),
+                ),
               ),
-              IconButton(
-                tooltip: '收起工具栏',
-                icon: const Icon(Icons.close, size: 20),
-                onPressed: () =>
-                    homeController.webviewToolbarVisible.value = false,
+              WaterGlassInteractive(
+                kind: WaterGlassPressKind.icon,
+                glowClipRadius: 22,
+                child: IconButton(
+                  tooltip: '收起工具栏',
+                  icon: const Icon(Icons.close, size: 20),
+                  onPressed: () =>
+                      homeController.webviewToolbarVisible.value = false,
+                ),
               ),
             ],
           ),

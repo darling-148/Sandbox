@@ -6,6 +6,7 @@ import 'package:global_repository/global_repository.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../controllers/terminal_controller.dart';
 import '../../widgets/glass_panel.dart';
+import '../../widgets/water_glass_effects.dart';
 import '../../../core/config/app_meta.dart';
 import '../../../core/constants/scripts.dart' as scripts;
 import '../../../core/services/password_manager.dart';
@@ -167,26 +168,40 @@ class _SettingsPageState extends State<SettingsPage> {
               ],
             ),
             actions: [
-              TextButton(
-                style: TextButton.styleFrom(foregroundColor: Colors.black),
-                onPressed: () async {
-                  await Clipboard.setData(
-                    ClipboardData(text: scripts.ubuntuPath),
-                  );
-                  Get.back();
-                  Get.snackbar(
-                    '已复制',
-                    '路径已复制到剪贴板',
-                    snackPosition: SnackPosition.BOTTOM,
-                    duration: const Duration(seconds: 2),
-                  );
-                },
-                child: const Text('复制路径'),
+              WaterGlassInteractive(
+                kind: WaterGlassPressKind.button,
+                glowClipRadius: 22,
+                child: TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: Colors.black,
+                    overlayColor: glassTapOverlayColor(),
+                  ),
+                  onPressed: () async {
+                    await Clipboard.setData(
+                      ClipboardData(text: scripts.ubuntuPath),
+                    );
+                    Get.back();
+                    Get.snackbar(
+                      '已复制',
+                      '路径已复制到剪贴板',
+                      snackPosition: SnackPosition.BOTTOM,
+                      duration: const Duration(seconds: 2),
+                    );
+                  },
+                  child: const Text('复制路径'),
+                ),
               ),
-              TextButton(
-                style: TextButton.styleFrom(foregroundColor: Colors.black),
-                onPressed: () => Get.back(),
-                child: const Text('关闭'),
+              WaterGlassInteractive(
+                kind: WaterGlassPressKind.button,
+                glowClipRadius: 22,
+                child: TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: Colors.black,
+                    overlayColor: glassTapOverlayColor(),
+                  ),
+                  onPressed: () => Get.back(),
+                  child: const Text('关闭'),
+                ),
               ),
             ],
           ),
@@ -236,6 +251,7 @@ class _SettingsPageState extends State<SettingsPage> {
         blur: home.glassHomeCardBlurSigma,
         homeCard: true,
         padding: EdgeInsets.zero,
+        waterPress: WaterGlassPressKind.card,
         // 设置页跳转项同样去掉 Material 水波纹 / 高亮闪底。
         child: Builder(
           builder: (inner) => withoutGlassTapFlash(inner, child),
@@ -379,42 +395,52 @@ class _SettingsPageState extends State<SettingsPage> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.end,
                         children: [
-                          TextButton(
-                            style: TextButton.styleFrom(
-                              shape: const StadiumBorder(),
-                              foregroundColor: Colors.black,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 18,
-                                vertical: 10,
+                          WaterGlassInteractive(
+                            kind: WaterGlassPressKind.button,
+                            glowClipRadius: 22,
+                            child: TextButton(
+                              style: TextButton.styleFrom(
+                                shape: const StadiumBorder(),
+                                foregroundColor: Colors.black,
+                                overlayColor: glassTapOverlayColor(),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 18,
+                                  vertical: 10,
+                                ),
                               ),
+                              onPressed: () => Get.back(result: false),
+                              child: const Text('取消'),
                             ),
-                            onPressed: () => Get.back(result: false),
-                            child: const Text('取消'),
                           ),
                           const SizedBox(width: 8),
                           // 同终端 / 导入弹窗：确认键使用固定底色 Material 按钮，
                           // 不再叠加 GlassButtonSurface，避免点击时闪屏。
-                          FilledButton(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: Theme.of(context)
-                                  .colorScheme
-                                  .error
-                                  .withValues(alpha: 0.22),
-                              foregroundColor: Colors.black,
-                              overlayColor: Theme.of(
-                                context,
-                              ).colorScheme.error.withValues(alpha: 0.10),
-                              shadowColor: Colors.transparent,
-                              surfaceTintColor: Colors.transparent,
-                              elevation: 0,
-                              shape: const StadiumBorder(),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 18,
-                                vertical: 10,
+                          WaterGlassInteractive(
+                            kind: WaterGlassPressKind.button,
+                            glowClipRadius: 22,
+                            child: FilledButton(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: Theme.of(context)
+                                    .colorScheme
+                                    .error
+                                    .withValues(alpha: 0.22),
+                                foregroundColor: Colors.black,
+                                overlayColor:
+                                    glassTapOverlayColor() ??
+                                    Theme.of(context).colorScheme.error
+                                        .withValues(alpha: 0.10),
+                                shadowColor: Colors.transparent,
+                                surfaceTintColor: Colors.transparent,
+                                elevation: 0,
+                                shape: const StadiumBorder(),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 18,
+                                  vertical: 10,
+                                ),
                               ),
+                              onPressed: () => Get.back(result: true),
+                              child: const Text('退出'),
                             ),
-                            onPressed: () => Get.back(result: true),
-                            child: const Text('退出'),
                           ),
                         ],
                       ),

@@ -166,9 +166,20 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
   }
 
   void _onScroll() {
-    _stickToBottom = _scrollOffset >= _maxScrollExtent;
+    _stickToBottom = _scrollOffset >= _maxScrollExtent - 0.5;
     markNeedsLayout();
     _notifyEditableRect();
+  }
+
+  /// 强制恢复「自动跟随底部」状态并重绘。
+  /// 用于终端页/终端标签切回可见时: 隐藏期间可能因缓冲区裁剪或滚动事件
+  /// 让 _stickToBottom 失效, 导致画面停在旧位置与真实输出不一致。
+  void resetToBottom() {
+    _stickToBottom = true;
+    _holdScroll = false;
+    _terminal.buffer.holdScrollbackTrim = false;
+    markNeedsLayout();
+    markNeedsPaint();
   }
 
   void _onFocusChange() {

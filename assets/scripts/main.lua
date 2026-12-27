@@ -3547,7 +3547,7 @@ local function env_card(ctx)
   for _, s in ipairs(ENV_STEPS) do
     if s.id ~= "nonebot" then
       local done = env_installed(s.id)
-      local installing = ctx and ctx.running and (ctx.running["env_install_" .. s.id] or ctx.running["env_offline_" .. s.id])
+      local installing = ctx and ctx.running and ctx.running["env_install_" .. s.id]
       local lock_reason
       if s.id ~= "base" and not base_ok then
         lock_reason = "需先安装「基础命令」"

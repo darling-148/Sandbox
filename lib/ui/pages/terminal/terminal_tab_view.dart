@@ -11,6 +11,8 @@ import '../../controllers/terminal_tab_manager.dart';
 import '../../../core/utils/file_utils.dart';
 import '../../widgets/glass_panel.dart';
 import '../../widgets/tab_strip.dart';
+import '../../widgets/water_glass_effects.dart';
+import '../love/love_game_view.dart';
 import 'terminal_theme.dart';
 
 class TerminalTabView extends StatefulWidget {
@@ -20,12 +22,81 @@ class TerminalTabView extends StatefulWidget {
   State<TerminalTabView> createState() => _TerminalTabViewState();
 }
 
-class _TerminalTabViewState extends State<TerminalTabView> {
+class _TerminalTabViewState extends State<TerminalTabView>
+    with WidgetsBindingObserver {
   static const double _defaultFontSize = TerminalTab.defaultFontSize;
   static const double _minFontSize = 10;
   static const double _maxFontSize = 22;
 
   final HomeController homeController = Get.find<HomeController>();
+
+  /// 每个终端标签一个 GlobalKey, 用于切回页面/标签时强制重绘并滚到底部。
+  final Map<String, GlobalKey<TerminalViewState>> _viewKeys = {};
+  bool _pageActive = false;
+  bool _appResumed = true;
+  bool _refreshScheduled = false;
+  String? _lastActiveTabId;
+  String _lastTabIds = '';
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final active = LovePageActive.of(context);
+    if (active && !_pageActive) _scheduleActiveRefresh();
+    _pageActive = active;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final resumed = state == AppLifecycleState.resumed;
+    if (resumed && !_appResumed) _scheduleActiveRefresh();
+    _appResumed = resumed;
+  }
+
+  GlobalKey<TerminalViewState> _keyFor(String tabId) {
+    return _viewKeys.putIfAbsent(
+      tabId,
+      () => GlobalKey<TerminalViewState>(debugLabel: 'terminal_$tabId'),
+    );
+  }
+
+  void _scheduleActiveRefresh() {
+    if (_refreshScheduled) return;
+    _refreshScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _refreshScheduled = false;
+      if (!mounted) return;
+      _refreshActiveTerminal();
+    });
+  }
+
+  /// 页面/标签重新可见时, 重置自动跟随并滚到底部, 避免输出停在旧画面。
+  void _refreshActiveTerminal() {
+    if (!mounted || !_pageActive || !_appResumed) return;
+    final tab = homeController.terminalTabManager.activeTab;
+    if (tab == null) return;
+    final state = _viewKeys[tab.id]?.currentState;
+    state?.scrollToBottom();
+    // 可见性切换后的首帧内布局约束可能还未稳定, 下一帧再补一次。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_pageActive || !_appResumed) return;
+      if (homeController.terminalTabManager.activeTab?.id != tab.id) return;
+      _viewKeys[tab.id]?.currentState?.scrollToBottom();
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _viewKeys.clear();
+    super.dispose();
+  }
 
   void _showTopSnack(BuildContext context, String message) {
     ScaffoldMessenger.of(context).showSnackBar(
@@ -257,13 +328,19 @@ class _TerminalTabViewState extends State<TerminalTabView> {
     required IconData icon,
     required VoidCallback? onPressed,
   }) {
-    return IconButton(
-      tooltip: tooltip,
-      icon: Icon(icon, size: 21),
-      visualDensity: VisualDensity.compact,
-      padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
-      onPressed: onPressed,
+    // 水玻璃下工具条按键带按压形变 / 水光；其它样式原样返回。
+    return WaterGlassInteractive(
+      kind: WaterGlassPressKind.icon,
+      glowClipRadius: 19,
+      enabled: onPressed != null,
+      child: IconButton(
+        tooltip: tooltip,
+        icon: Icon(icon, size: 21),
+        visualDensity: VisualDensity.compact,
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
+        onPressed: onPressed,
+      ),
     );
   }
 
@@ -291,6 +368,17 @@ class _TerminalTabViewState extends State<TerminalTabView> {
       final activeIndex = tabs.isEmpty
           ? 0
           : manager.activeTabIndex.value.clamp(0, tabs.length - 1);
+      final activeId = tabs.isEmpty ? null : tabs[activeIndex].id;
+      final ids = tabs.map((t) => t.id).join('\u0001');
+      _viewKeys.removeWhere((id, _) => !tabs.any((t) => t.id == id));
+      if (_pageActive &&
+          _appResumed &&
+          activeId != null &&
+          (activeId != _lastActiveTabId || ids != _lastTabIds)) {
+        _scheduleActiveRefresh();
+      }
+      _lastActiveTabId = activeId;
+      _lastTabIds = ids;
       return Column(
         children: [
           TabStrip(
@@ -306,10 +394,14 @@ class _TerminalTabViewState extends State<TerminalTabView> {
             onClose: (i) => _showCloseConfirmDialog(i, manager),
             onReorder: (o, n) => manager.reorderTab(o, n),
             trailing: [
-              IconButton(
-                tooltip: '新建终端',
-                icon: const Icon(Icons.add, size: 22),
-                onPressed: () => homeController.newTerminalTab(),
+              WaterGlassInteractive(
+                kind: WaterGlassPressKind.icon,
+                glowClipRadius: 22,
+                child: IconButton(
+                  tooltip: '新建终端',
+                  icon: const Icon(Icons.add, size: 22),
+                  onPressed: () => homeController.newTerminalTab(),
+                ),
               ),
             ],
           ),
@@ -339,6 +431,7 @@ class _TerminalTabViewState extends State<TerminalTabView> {
           ),
           child: TerminalView(
             tab.terminal,
+            key: _keyFor(tab.id),
             controller: tab.controller,
             readOnly: false,
             backgroundOpacity: 0,
@@ -403,42 +496,52 @@ class _TerminalTabViewState extends State<TerminalTabView> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
-                      TextButton(
-                        style: TextButton.styleFrom(
-                          shape: const StadiumBorder(),
-                          foregroundColor: Colors.black,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 18,
-                            vertical: 10,
+                      WaterGlassInteractive(
+                        kind: WaterGlassPressKind.button,
+                        glowClipRadius: 22,
+                        child: TextButton(
+                          style: TextButton.styleFrom(
+                            shape: const StadiumBorder(),
+                            foregroundColor: Colors.black,
+                            overlayColor: glassTapOverlayColor(),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 18,
+                              vertical: 10,
+                            ),
                           ),
+                          onPressed: () => Get.back(result: false),
+                          child: const Text('取消'),
                         ),
-                        onPressed: () => Get.back(result: false),
-                        child: const Text('取消'),
                       ),
                       const SizedBox(width: 8),
                       // 确认键直接用 Material 按钮的固定半透明底色，不再叠加
                       // GlassButtonSurface/实时玻璃，避免点击水波纹重绘时整屏闪烁。
-                      FilledButton(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: glassActionTint(
-                            context,
-                            homeController.cardGlassOpacity.value,
+                      WaterGlassInteractive(
+                        kind: WaterGlassPressKind.button,
+                        glowClipRadius: 22,
+                        child: FilledButton(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: glassActionTint(
+                              context,
+                              homeController.cardGlassOpacity.value,
+                            ),
+                            foregroundColor: Colors.black,
+                            overlayColor:
+                                glassTapOverlayColor() ??
+                                Theme.of(context).colorScheme.onSurface
+                                    .withValues(alpha: 0.10),
+                            shadowColor: Colors.transparent,
+                            surfaceTintColor: Colors.transparent,
+                            elevation: 0,
+                            shape: const StadiumBorder(),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 18,
+                              vertical: 10,
+                            ),
                           ),
-                          foregroundColor: Colors.black,
-                          overlayColor: Theme.of(
-                            context,
-                          ).colorScheme.onSurface.withValues(alpha: 0.10),
-                          shadowColor: Colors.transparent,
-                          surfaceTintColor: Colors.transparent,
-                          elevation: 0,
-                          shape: const StadiumBorder(),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 18,
-                            vertical: 10,
-                          ),
+                          onPressed: () => Get.back(result: true),
+                          child: const Text('确定'),
                         ),
-                        onPressed: () => Get.back(result: true),
-                        child: const Text('确定'),
                       ),
                     ],
                   ),

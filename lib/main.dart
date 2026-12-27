@@ -19,6 +19,7 @@ import 'core/lua/script_manager.dart';
 import 'core/lua/lua_log.dart';
 import 'ui/routes/app_routes.dart';
 import 'ui/widgets/sync_black_font_style.dart';
+import 'ui/widgets/water_glass_effects.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -136,6 +137,10 @@ class SandboxApp extends StatefulWidget {
 class _SandboxAppState extends State<SandboxApp> with WidgetsBindingObserver {
   Timer? _serviceMonitorTimer;
   bool _serviceStartInFlight = false;
+  late final Listenable _themeListenable = Listenable.merge([
+    syncBlackBlueFontEnabled,
+    UiPreferences.glassStyleRevision,
+  ]);
   static const Duration _serviceCheckInterval = Duration(seconds: 60);
   int _serviceStartFailures = 0;
   DateTime _lastServiceStartAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -266,14 +271,19 @@ class _SandboxAppState extends State<SandboxApp> with WidgetsBindingObserver {
         ),
       ),
       // 仅「选中颜色同步」+ 导航栏选中黑色时把主页等默认字体切成蓝色。
-      builder: (context, child) => ValueListenableBuilder<bool>(
-        valueListenable: syncBlackBlueFontEnabled,
-        builder: (context, enabled, _) {
+      // 水玻璃（样式 5）下在根主题统一去除 Material 点击白底 / 水波纹 /
+      // 高亮；包在 Navigator 外层，弹出菜单和日期选择等路由同样生效。
+      builder: (context, child) => ListenableBuilder(
+        listenable: _themeListenable,
+        builder: (context, _) {
           final base = Theme.of(context);
-          return Theme(
-            data: enabled ? applySyncBlackBlueFont(base) : base,
-            child: child ?? const SizedBox.shrink(),
-          );
+          var data = syncBlackBlueFontEnabled.value
+              ? applySyncBlackBlueFont(base)
+              : base;
+          if (UiPreferences.glassStyle == 5) {
+            data = glassTapFlashFreeTheme(data);
+          }
+          return Theme(data: data, child: child ?? const SizedBox.shrink());
         },
       ),
       localizationsDelegates: const [

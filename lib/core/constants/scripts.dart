@@ -14,7 +14,7 @@ Future<String> getAppVersion() async {
 // ubuntu path (keep original path structure, but no longer use proot-distro)
 String prootDistroPath = '${RuntimeEnvir.usrPath}/var/lib/proot-distro';
 String ubuntuPath = '$prootDistroPath/installed-rootfs/ubuntu';
-String ubuntuName = Config.ubuntuFileName.replaceAll(RegExp('-pd.*'), '');
+String ubuntuName = 'ubuntu-noble-aarch64';
 
 String common = '''
 export TMPDIR=${RuntimeEnvir.tmpPath}
@@ -94,8 +94,8 @@ install_ubuntu(){
   elif [ ! -d "$UBUNTU_PATH/etc" ]; then
     echo "[state] missing etc directory, force reinstall"
     NEED_INSTALL=1
-  elif [ ! -f "$UBUNTU_PATH/.sandbox_rootfs" ] || [ "$(cat "$UBUNTU_PATH/.sandbox_rootfs" 2>/dev/null)" != "$UBUNTU" ]; then
-    echo "[state] rootfs version changed, upgrading"
+  elif ! grep -q '^VERSION_ID="24.04"' "$UBUNTU_PATH/etc/os-release" 2>/dev/null; then
+    echo "[state] incompatible Ubuntu release detected, force reinstall 24.04.5"
     NEED_INSTALL=1
   fi
 
@@ -179,7 +179,6 @@ install_ubuntu(){
     if ! grep -qF 'export ANDROID_DATA=/home/' "$STAGE_PATH/root/.bashrc" 2>/dev/null; then
       echo 'export ANDROID_DATA=/home/' >> "$STAGE_PATH/root/.bashrc"
     fi
-    printf '%s' "$UBUNTU" > "$STAGE_PATH/.sandbox_rootfs"
 
     # 激活新 rootfs: 旧目录先改名保留, 任一步失败可恢复, 避免数据丢失。
     OLD_PATH="${UBUNTU_PATH}.old"

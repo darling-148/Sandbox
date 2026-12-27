@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/lua/lua_log.dart';
+import '../../widgets/water_glass_effects.dart';
 
 /// Lua 运行日志页。
 ///
@@ -51,15 +52,23 @@ class LuaLogPage extends StatelessWidget {
           appBar: AppBar(
             title: Text('Lua 日志 (${entries.length})'),
             actions: [
-              IconButton(
-                tooltip: '复制全部',
-                icon: const Icon(Icons.copy_all_outlined),
-                onPressed: entries.isEmpty ? null : () => _copyAll(context),
+              WaterGlassInteractive(
+                kind: WaterGlassPressKind.icon,
+                glowClipRadius: 22,
+                child: IconButton(
+                  tooltip: '复制全部',
+                  icon: const Icon(Icons.copy_all_outlined),
+                  onPressed: entries.isEmpty ? null : () => _copyAll(context),
+                ),
               ),
-              IconButton(
-                tooltip: '清空日志',
-                icon: const Icon(Icons.delete_sweep_outlined),
-                onPressed: entries.isEmpty ? null : () => _clear(context),
+              WaterGlassInteractive(
+                kind: WaterGlassPressKind.icon,
+                glowClipRadius: 22,
+                child: IconButton(
+                  tooltip: '清空日志',
+                  icon: const Icon(Icons.delete_sweep_outlined),
+                  onPressed: entries.isEmpty ? null : () => _clear(context),
+                ),
               ),
             ],
           ),

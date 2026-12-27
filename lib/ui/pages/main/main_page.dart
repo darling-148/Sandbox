@@ -11,6 +11,7 @@ import '../../controllers/terminal_controller.dart';
 import '../../lua/lua_view.dart';
 import '../../widgets/glass_panel.dart';
 import '../../widgets/top_bar_style.dart';
+import '../../widgets/water_glass_effects.dart';
 import '../settings/settings_page.dart';
 import '../terminal/terminal_tab_view.dart';
 import '../webview/webview_tab_view.dart';
@@ -157,12 +158,17 @@ class _MainPageState extends State<MainPage> {
           ),
           actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
           actions: [
-            FilledButton(
-              style: FilledButton.styleFrom(
-                foregroundColor: Colors.black,
+            WaterGlassInteractive(
+              kind: WaterGlassPressKind.button,
+              glowClipRadius: 22,
+              child: FilledButton(
+                style: FilledButton.styleFrom(
+                  foregroundColor: Colors.black,
+                  overlayColor: glassTapOverlayColor(),
+                ),
+                onPressed: () => Get.back(),
+                child: const Text('知道了'),
               ),
-              onPressed: () => Get.back(),
-              child: const Text('知道了'),
             ),
           ],
         ),
@@ -313,42 +319,52 @@ class _MainPageState extends State<MainPage> {
                       spacing: 8,
                       runSpacing: 8,
                       children: [
-                        TextButton(
-                          style: TextButton.styleFrom(
-                            shape: const StadiumBorder(),
-                            foregroundColor: Colors.black,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 18,
-                              vertical: 10,
+                        WaterGlassInteractive(
+                          kind: WaterGlassPressKind.button,
+                          glowClipRadius: 22,
+                          child: TextButton(
+                            style: TextButton.styleFrom(
+                              shape: const StadiumBorder(),
+                              foregroundColor: Colors.black,
+                              overlayColor: glassTapOverlayColor(),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 18,
+                                vertical: 10,
+                              ),
                             ),
+                            onPressed: () => Get.back(result: false),
+                            child: const Text('取消'),
                           ),
-                          onPressed: () => Get.back(result: false),
-                          child: const Text('取消'),
                         ),
                         const SizedBox(width: 8),
                         // 确认键不再包 GlassButtonSurface（会触发玻璃重采样闪屏），
                         // 直接使用固定半透明主题色 Material 按钮。
-                        FilledButton(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: glassActionTint(
-                              context,
-                              homeController.cardGlassOpacity.value,
+                        WaterGlassInteractive(
+                          kind: WaterGlassPressKind.button,
+                          glowClipRadius: 22,
+                          child: FilledButton(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: glassActionTint(
+                                context,
+                                homeController.cardGlassOpacity.value,
+                              ),
+                              foregroundColor: Colors.black,
+                              overlayColor:
+                                  glassTapOverlayColor() ??
+                                  Theme.of(context).colorScheme.onSurface
+                                      .withValues(alpha: 0.10),
+                              shadowColor: Colors.transparent,
+                              surfaceTintColor: Colors.transparent,
+                              elevation: 0,
+                              shape: const StadiumBorder(),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 18,
+                                vertical: 10,
+                              ),
                             ),
-                            foregroundColor: Colors.black,
-                            overlayColor: Theme.of(
-                              context,
-                            ).colorScheme.onSurface.withValues(alpha: 0.10),
-                            shadowColor: Colors.transparent,
-                            surfaceTintColor: Colors.transparent,
-                            elevation: 0,
-                            shape: const StadiumBorder(),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 18,
-                              vertical: 10,
-                            ),
+                            onPressed: () => Get.back(result: true),
+                            child: const Text('选择 zip'),
                           ),
-                          onPressed: () => Get.back(result: true),
-                          child: const Text('选择 zip'),
                         ),
                       ],
                     ),
@@ -408,7 +424,7 @@ class _MainPageState extends State<MainPage> {
       homeController.glassStyle.value;
       // 玻璃边界强度变化时，所有玻璃面板实时刷新。
       homeController.glassBorderStrength.value;
-      return BubbleBackground(
+      final body = BubbleBackground(
         imagePath: homeController.homeBackgroundPath.value,
         child: Scaffold(
           resizeToAvoidBottomInset: false,
@@ -420,6 +436,12 @@ class _MainPageState extends State<MainPage> {
           bottomNavigationBar: _showSettings ? null : _buildBottomNav(context),
         ),
       );
+      // 水玻璃样式下整页禁用 Material 点击白底（水波纹 / 高亮 / overlay）；
+      // 其它样式原样返回，保持原有交互反馈。
+      if (homeController.glassStyle.value == 5) {
+        return withoutGlassTapFlash(context, body);
+      }
+      return body;
     });
   }
 
@@ -552,6 +574,9 @@ class _MainPageState extends State<MainPage> {
           padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
           opacity: glassOpacity,
           blur: homeController.glassNavBlurSigma,
+          // 水玻璃下底部导航栏与卡片保持同一套按压倾斜 / 拉伸 / 回弹动效，
+          // 并同步受防抖动开关控制；其它玻璃风格不附加额外包装层。
+          waterPress: WaterGlassPressKind.card,
           child: MediaQuery.withNoTextScaling(
             child: SizedBox(
               height: 56,
@@ -628,38 +653,42 @@ class _MainPageState extends State<MainPage> {
         final active = topBarBubbleForeground();
         final fg = Color.lerp(idle, active, emphasis)!;
 
-        return InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(18),
-          splashFactory: NoSplash.splashFactory,
-          highlightColor: Colors.transparent,
-          hoverColor: Colors.transparent,
-          focusColor: Colors.transparent,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 3),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Transform.scale(
-                  scale: 1.0 + 0.14 * emphasis,
-                  child: Icon(
-                    luaIconFor(tab['icon']) ?? Icons.circle_outlined,
-                    size: 22,
-                    color: fg,
+        return WaterGlassInteractive(
+          kind: WaterGlassPressKind.chip,
+          glowClipRadius: 18,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(18),
+            splashFactory: NoSplash.splashFactory,
+            highlightColor: Colors.transparent,
+            hoverColor: Colors.transparent,
+            focusColor: Colors.transparent,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 3),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Transform.scale(
+                    scale: 1.0 + 0.14 * emphasis,
+                    child: Icon(
+                      luaIconFor(tab['icon']) ?? Icons.circle_outlined,
+                      size: 22,
+                      color: fg,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '${tab['title'] ?? ''}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: fg,
+                  const SizedBox(height: 2),
+                  Text(
+                    '${tab['title'] ?? ''}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: fg,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         );

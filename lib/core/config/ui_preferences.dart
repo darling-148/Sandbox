@@ -1,4 +1,5 @@
-﻿import 'package:settings/settings.dart';
+﻿import 'package:flutter/foundation.dart';
+import 'package:settings/settings.dart';
 
 class UiPreferences {
   /// 首次启动隐私政策同意标记。未同意前不进入主界面。
@@ -202,7 +203,8 @@ class UiPreferences {
     _homeCardBlurAmount.set(_normalizePercent(value));
   }
 
-  /// 防抖动开关：默认关闭（默认保留上下拉升回弹效果）。
+  /// 防抖动开关：默认关闭（默认保留上下拉升回弹与水玻璃按压晃动）；
+  /// 开启后同时取消列表上下拉升回弹、水玻璃卡片/按键的按压抖动。
   static bool get antiShakeEnabled => _antiShakeEnabled.get() == true;
 
   static void saveAntiShakeEnabled(bool value) {
@@ -271,10 +273,15 @@ class UiPreferences {
     _customGlassMix.set(_normalizeRange(value, 0.30, 0.70));
   }
 
+  /// 玻璃样式变更通知：根 MaterialApp.builder 据此在「水玻璃」下切换
+  /// 全局 no-flash 主题（覆盖 Navigator 弹出的菜单 / 日期选择等路由）。
+  static final ValueNotifier<int> glassStyleRevision = ValueNotifier<int>(0);
+
   static void saveGlassStyle(int value) {
     final style = value.clamp(0, 7);
     // 紫玻璃 / 白玻璃已移除：不再写入这两个编号。
     _glassStyle.set(style == 1 || style == 2 ? 0 : style);
+    glassStyleRevision.value++;
   }
 
   static double _readOpacity(SettingNode node, double fallback) {

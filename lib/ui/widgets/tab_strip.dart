@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'glass_panel.dart';
 import 'top_bar_style.dart';
+import 'water_glass_effects.dart';
 
 /// 一个标签项 (通用, 无业务语义)。
 class TabStripItem {
@@ -171,6 +172,9 @@ class _TabStripState extends State<TabStrip>
         padding: const EdgeInsets.symmetric(horizontal: 6),
         opacity: widget.opacity,
         blur: widget.blur,
+        // 水玻璃下顶部标签栏与卡片保持同一套按压倾斜 / 拉伸 / 回弹动效，
+        // 并同步受防抖动开关控制；其它玻璃风格不附加额外包装层。
+        waterPress: WaterGlassPressKind.card,
         child: MediaQuery.withNoTextScaling(
           child: SizedBox(
             height: TabStrip._height,
@@ -335,7 +339,6 @@ class _TabStripState extends State<TabStrip>
     );
 
     final chip = SizedBox(
-      key: _keyFor(item.id),
       height: kTopBubbleSize,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
@@ -346,10 +349,16 @@ class _TabStripState extends State<TabStrip>
       ),
     );
 
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => widget.onSelect(index),
-      child: chip,
+    // key 放在未施加变换的外层，气泡测量始终拿到静态布局矩形。
+    return WaterGlassInteractive(
+      key: _keyFor(item.id),
+      kind: WaterGlassPressKind.chip,
+      glowClipRadius: 16,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => widget.onSelect(index),
+        child: chip,
+      ),
     );
   }
 }
@@ -380,33 +389,37 @@ class _TabCloseButtonState extends State<_TabCloseButton> {
     final highlighted = _hovered || _pressed;
     return Tooltip(
       message: '关闭标签',
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapDown: (_) => setState(() => _pressed = true),
-          onTapUp: (_) => setState(() => _pressed = false),
-          onTapCancel: () => setState(() => _pressed = false),
-          onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 140),
-            curve: Curves.easeOut,
-            // 与顶部标签气泡、顶栏图标点击气泡保持同一尺寸。
-            width: kTopBubbleSize,
-            height: kTopBubbleSize,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: highlighted
-                  ? widget.accent.withValues(alpha: 0.22)
-                  : Colors.transparent,
-            ),
-            child: Icon(
-              Icons.close,
-              size: 19,
-              color: widget.color.withValues(
-                alpha: _pressed ? 1.0 : (_hovered ? 0.95 : 0.82),
+      child: WaterGlassInteractive(
+        kind: WaterGlassPressKind.icon,
+        glowClipRadius: kTopBubbleSize / 2,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapDown: (_) => setState(() => _pressed = true),
+            onTapUp: (_) => setState(() => _pressed = false),
+            onTapCancel: () => setState(() => _pressed = false),
+            onTap: widget.onTap,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 140),
+              curve: Curves.easeOut,
+              // 与顶部标签气泡、顶栏图标点击气泡保持同一尺寸。
+              width: kTopBubbleSize,
+              height: kTopBubbleSize,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: highlighted
+                    ? widget.accent.withValues(alpha: 0.22)
+                    : Colors.transparent,
+              ),
+              child: Icon(
+                Icons.close,
+                size: 19,
+                color: widget.color.withValues(
+                  alpha: _pressed ? 1.0 : (_hovered ? 0.95 : 0.82),
+                ),
               ),
             ),
           ),

@@ -8,6 +8,7 @@ import '../../../core/services/app_permissions.dart';
 import '../../../core/utils/app_exit.dart';
 import '../../routes/app_routes.dart';
 import '../../widgets/glass_panel.dart';
+import '../../widgets/water_glass_effects.dart';
 import 'privacy_policy_page.dart';
 
 /// 首次启动隐私政策同意页。
@@ -220,14 +221,18 @@ class PrivacyConsentPage extends StatelessWidget {
                                 ),
                                 const SizedBox(height: 14),
                                 Center(
-                                  child: TextButton.icon(
-                                    onPressed: () =>
-                                        Get.to(() => const PrivacyPolicyPage()),
-                                    icon: const Icon(
-                                      Icons.open_in_new_rounded,
-                                      size: 18,
+                                  child: WaterGlassInteractive(
+                                    kind: WaterGlassPressKind.button,
+                                    glowClipRadius: 22,
+                                    child: TextButton.icon(
+                                      onPressed: () =>
+                                          Get.to(() => const PrivacyPolicyPage()),
+                                      icon: const Icon(
+                                        Icons.open_in_new_rounded,
+                                        size: 18,
+                                      ),
+                                      label: const Text('查看完整隐私政策'),
                                     ),
-                                    label: const Text('查看完整隐私政策'),
                                   ),
                                 ),
                               ],
@@ -240,42 +245,52 @@ class PrivacyConsentPage extends StatelessWidget {
                         children: [
                           Expanded(
                             flex: 5,
-                            child: OutlinedButton(
-                              onPressed: _disagree,
-                              style: OutlinedButton.styleFrom(
-                                minimumSize: const Size.fromHeight(48),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
+                            child: WaterGlassInteractive(
+                              kind: WaterGlassPressKind.button,
+                              glowClipRadius: 24,
+                              child: OutlinedButton(
+                                onPressed: _disagree,
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size.fromHeight(48),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                  ),
+                                  foregroundColor: cs.error,
+                                  overlayColor: glassTapOverlayColor(),
+                                  backgroundColor: cs.surface.withValues(
+                                    alpha: 0.86,
+                                  ),
+                                  textStyle: const TextStyle(fontSize: 14.5),
+                                  side: BorderSide(
+                                    color: cs.error.withValues(alpha: 0.45),
+                                  ),
                                 ),
-                                foregroundColor: cs.error,
-                                backgroundColor: cs.surface.withValues(
-                                  alpha: 0.86,
+                                child: const Text(
+                                  '不同意并退出',
+                                  maxLines: 1,
+                                  softWrap: false,
                                 ),
-                                textStyle: const TextStyle(fontSize: 14.5),
-                                side: BorderSide(
-                                  color: cs.error.withValues(alpha: 0.45),
-                                ),
-                              ),
-                              child: const Text(
-                                '不同意并退出',
-                                maxLines: 1,
-                                softWrap: false,
                               ),
                             ),
                           ),
                           const SizedBox(width: 12),
                           Expanded(
                             flex: 6,
-                            child: FilledButton(
-                              onPressed: _agree,
-                              style: FilledButton.styleFrom(
-                                minimumSize: const Size.fromHeight(48),
-                                textStyle: const TextStyle(fontSize: 14.5),
-                              ),
-                              child: const Text(
-                                '同意并继续',
-                                maxLines: 1,
-                                softWrap: false,
+                            child: WaterGlassInteractive(
+                              kind: WaterGlassPressKind.button,
+                              glowClipRadius: 24,
+                              child: FilledButton(
+                                onPressed: _agree,
+                                style: FilledButton.styleFrom(
+                                  minimumSize: const Size.fromHeight(48),
+                                  overlayColor: glassTapOverlayColor(),
+                                  textStyle: const TextStyle(fontSize: 14.5),
+                                ),
+                                child: const Text(
+                                  '同意并继续',
+                                  maxLines: 1,
+                                  softWrap: false,
+                                ),
                               ),
                             ),
                           ),

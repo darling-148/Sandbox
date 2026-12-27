@@ -11,6 +11,7 @@ import '../../core/lua/script_manager.dart';
 import '../controllers/terminal_controller.dart';
 import '../widgets/glass_panel.dart';
 import '../widgets/tab_strip.dart';
+import '../widgets/water_glass_effects.dart';
 import '../pages/love/love_game_view.dart';
 import 'material_icons_map.g.dart';
 
@@ -47,26 +48,30 @@ Widget _luaActionTile(
   VoidCallback? onAction,
 }) {
   final icon = luaIconFor(it['icon']);
-  return withoutGlassTapFlash(
-    ctx,
-    ListTile(
-      enabled: it['enabled'] != false,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      leading: icon == null
-          ? null
-          : Icon(icon, color: it['danger'] == true ? Colors.red : null),
-      title: Text(
-        '${it['label'] ?? ''}',
-        style: TextStyle(color: it['danger'] == true ? Colors.red : null),
+  return WaterGlassInteractive(
+    kind: WaterGlassPressKind.tile,
+    glowClipRadius: 16,
+    child: withoutGlassTapFlash(
+      ctx,
+      ListTile(
+        enabled: it['enabled'] != false,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        leading: icon == null
+            ? null
+            : Icon(icon, color: it['danger'] == true ? Colors.red : null),
+        title: Text(
+          '${it['label'] ?? ''}',
+          style: TextStyle(color: it['danger'] == true ? Colors.red : null),
+        ),
+        onTap: it['enabled'] == false
+            ? null
+            : () {
+                Navigator.of(ctx).pop();
+                final fn = it['onTap'];
+                if (fn is LuaFunctionRef) fn.call();
+                onAction?.call();
+              },
       ),
-      onTap: it['enabled'] == false
-          ? null
-          : () {
-              Navigator.of(ctx).pop();
-              final fn = it['onTap'];
-              if (fn is LuaFunctionRef) fn.call();
-              onAction?.call();
-            },
     ),
   );
 }
@@ -110,6 +115,7 @@ Future<void> showLuaActionDialog(
           materialStyle: 4,
           liveRefraction: false,
           padding: EdgeInsets.zero,
+          waterPress: WaterGlassPressKind.card,
           child: MediaQuery.withNoTextScaling(
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(10, 12, 10, 12),
@@ -139,17 +145,22 @@ Future<void> showLuaActionDialog(
                   ),
                   Align(
                     alignment: Alignment.centerRight,
-                    child: TextButton(
-                      style: TextButton.styleFrom(
-                        shape: const StadiumBorder(),
-                        foregroundColor: Colors.black,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 18,
-                          vertical: 10,
+                    child: WaterGlassInteractive(
+                      kind: WaterGlassPressKind.button,
+                      glowClipRadius: 22,
+                      child: TextButton(
+                        style: TextButton.styleFrom(
+                          shape: const StadiumBorder(),
+                          foregroundColor: Colors.black,
+                          overlayColor: glassTapOverlayColor(),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 10,
+                          ),
                         ),
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        child: const Text('关闭'),
                       ),
-                      onPressed: () => Navigator.of(ctx).pop(),
-                      child: const Text('关闭'),
                     ),
                   ),
                 ],
@@ -249,6 +260,7 @@ Widget luaGlassBubble(
   BorderRadiusGeometry? borderRadius,
   Color? color,
   EdgeInsetsGeometry padding = EdgeInsets.zero,
+  WaterGlassPressKind waterKind = WaterGlassPressKind.button,
 }) {
   final home = Get.isRegistered<HomeController>()
       ? Get.find<HomeController>()
@@ -261,6 +273,7 @@ Widget luaGlassBubble(
     blur: 0,
     color: color,
     padding: padding,
+    waterPress: waterKind,
     child: child,
   );
 }
@@ -743,6 +756,7 @@ class LuaRenderer {
       context,
       child,
       borderRadius: BorderRadius.circular(16),
+      waterKind: WaterGlassPressKind.tile,
     );
   }
 
@@ -1108,8 +1122,9 @@ class LuaRenderer {
     final onLong = node['onLongPress'];
     final onDouble = node['onDoubleTap'];
     final child = build(context, node['child']);
+    final Widget target;
     if (node['__type'] == 'inkwell' || node['ink'] == true) {
-      return InkWell(
+      target = InkWell(
         borderRadius: node['radius'] == null
             ? null
             : BorderRadius.circular(LuaStyle._d(node['radius']) ?? 8),
@@ -1120,13 +1135,27 @@ class LuaRenderer {
             : null,
         child: child,
       );
+    } else {
+      target = GestureDetector(
+        onTap: onTap is LuaFunctionRef ? () => _invoke(onTap) : null,
+        onLongPress: onLong is LuaFunctionRef ? () => _invoke(onLong) : null,
+        onDoubleTap: onDouble is LuaFunctionRef
+            ? () => _invoke(onDouble)
+            : null,
+        behavior: HitTestBehavior.opaque,
+        child: child,
+      );
     }
-    return GestureDetector(
-      onTap: onTap is LuaFunctionRef ? () => _invoke(onTap) : null,
-      onLongPress: onLong is LuaFunctionRef ? () => _invoke(onLong) : null,
-      onDoubleTap: onDouble is LuaFunctionRef ? () => _invoke(onDouble) : null,
-      behavior: HitTestBehavior.opaque,
-      child: child,
+    // 水玻璃下给自绘可点区域补一层按压晃动 / 触摸水光；非样式 5 原样返回。
+    if (onTap is! LuaFunctionRef &&
+        onLong is! LuaFunctionRef &&
+        onDouble is! LuaFunctionRef) {
+      return target;
+    }
+    return WaterGlassInteractive(
+      kind: WaterGlassPressKind.chip,
+      glowClipRadius: 18,
+      child: target,
     );
   }
 
@@ -1447,29 +1476,39 @@ class LuaRenderer {
   }
 
   Widget _iconButton(BuildContext context, Map node) {
-    // 普通图标按键不叠气泡卡片，保持原有轻量图标样式。
-    return IconButton(
-      tooltip: node['tooltip'] == null ? null : '${node['tooltip']}',
-      iconSize: LuaStyle._d(node['size']),
-      icon: Icon(
-        luaIconFor(node['icon']),
-        color: LuaStyle.color(node['color'], context),
+    final onTap = _tap(node['onTap']);
+    // 普通图标按键不叠气泡卡片，保持原有轻量图标样式；水玻璃下补按压晃动。
+    return WaterGlassInteractive(
+      kind: WaterGlassPressKind.icon,
+      glowClipRadius: 22,
+      enabled: onTap != null,
+      child: IconButton(
+        tooltip: node['tooltip'] == null ? null : '${node['tooltip']}',
+        iconSize: LuaStyle._d(node['size']),
+        icon: Icon(
+          luaIconFor(node['icon']),
+          color: LuaStyle.color(node['color'], context),
+        ),
+        onPressed: onTap,
       ),
-      onPressed: _tap(node['onTap']),
     );
   }
 
   Widget _menu(BuildContext context, Map node) {
     final items = node['items'] is List ? node['items'] as List : const [];
     // 入口保持普通图标，点开后弹出玻璃动作弹窗。
-    return IconButton(
-      tooltip: node['tooltip'] == null ? null : '${node['tooltip']}',
-      icon: Icon(luaIconFor(node['icon']) ?? Icons.more_vert),
-      onPressed: () => showLuaActionDialog(
-        context,
-        title: node['title'] == null ? null : '${node['title']}',
-        items: items,
-        onAction: onAction,
+    return WaterGlassInteractive(
+      kind: WaterGlassPressKind.icon,
+      glowClipRadius: 22,
+      child: IconButton(
+        tooltip: node['tooltip'] == null ? null : '${node['tooltip']}',
+        icon: Icon(luaIconFor(node['icon']) ?? Icons.more_vert),
+        onPressed: () => showLuaActionDialog(
+          context,
+          title: node['title'] == null ? null : '${node['title']}',
+          items: items,
+          onAction: onAction,
+        ),
       ),
     );
   }
@@ -1509,6 +1548,7 @@ class LuaRenderer {
           style: FilledButton.styleFrom(
             backgroundColor: Colors.transparent,
             foregroundColor: Theme.of(context).colorScheme.onSecondaryContainer,
+            overlayColor: glassTapOverlayColor(),
             shadowColor: Colors.transparent,
             surfaceTintColor: Colors.transparent,
             elevation: 0,
@@ -1531,13 +1571,19 @@ class LuaRenderer {
         final button = OutlinedButton(
           style: OutlinedButton.styleFrom(
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            overlayColor: glassTapOverlayColor(),
           ),
           onPressed: onTap,
           child: child,
         );
         return luaGlassBubble(context, button, borderRadius: pill);
       case 'text':
-        return TextButton(onPressed: onTap, child: child);
+        return WaterGlassInteractive(
+          kind: WaterGlassPressKind.button,
+          glowClipRadius: 22,
+          enabled: onTap != null,
+          child: TextButton(onPressed: onTap, child: child),
+        );
       default:
         final baseColor = bg ?? Theme.of(context).colorScheme.primary;
         final fg = bg == null
@@ -1550,6 +1596,7 @@ class LuaRenderer {
           style: FilledButton.styleFrom(
             backgroundColor: Colors.transparent,
             foregroundColor: fg,
+            overlayColor: glassTapOverlayColor(),
             shadowColor: Colors.transparent,
             surfaceTintColor: Colors.transparent,
             elevation: 0,
@@ -1587,8 +1634,14 @@ class LuaRenderer {
       onTap: onTap is LuaFunctionRef ? () => _invoke(onTap) : null,
     );
     // 可点击行本身已有卡片容器时不再叠加额外气泡，避免主页出现嵌套卡片。
-    // 跳转行去掉 Material 水波纹 / 高亮闪底，点击时不闪白。
-    return onTap is LuaFunctionRef ? withoutGlassTapFlash(context, tile) : tile;
+    // 跳转行去掉 Material 水波纹 / 高亮闪底，点击时不闪白；
+    // 水玻璃下补一层按压晃动 + 水光，非样式 5 原样返回。
+    if (onTap is! LuaFunctionRef) return tile;
+    return WaterGlassInteractive(
+      kind: WaterGlassPressKind.tile,
+      glowClipRadius: 16,
+      child: withoutGlassTapFlash(context, tile),
+    );
   }
 
   Widget _card(BuildContext context, Map node) {
@@ -1598,6 +1651,7 @@ class LuaRenderer {
       opacity: _cardOpacity,
       blur: _cardBlur,
       homeCard: true,
+      waterPress: WaterGlassPressKind.card,
       // Builder 取玻璃内部主题（深色玻璃下自动白字），
       // 并把该内部 context 传给所有 Lua 子组件解析颜色。
       child: Builder(
@@ -1660,6 +1714,7 @@ class LuaRenderer {
       opacity: _cardOpacity,
       blur: _cardBlur,
       homeCard: true,
+      waterPress: WaterGlassPressKind.card,
       // Builder 取玻璃内部主题（深色玻璃下自动白字），
       // 并把该内部 context 传给所有 Lua 子组件解析颜色。
       child: Builder(
@@ -1893,18 +1948,22 @@ class _LuaSwitchState extends State<_LuaSwitch> {
 
   @override
   Widget build(BuildContext context) {
-    return SwitchListTile(
-      title: Text('${widget.props['title'] ?? ''}'),
-      subtitle: widget.props['subtitle'] == null
-          ? null
-          : Text('${widget.props['subtitle']}'),
-      value: _value,
-      onChanged: (v) {
-        setState(() => _value = v);
-        final fn = widget.props['onChanged'];
-        if (fn is LuaFunctionRef) fn.call([v]);
-        widget.onAction();
-      },
+    return WaterGlassInteractive(
+      kind: WaterGlassPressKind.tile,
+      glowClipRadius: 16,
+      child: SwitchListTile(
+        title: Text('${widget.props['title'] ?? ''}'),
+        subtitle: widget.props['subtitle'] == null
+            ? null
+            : Text('${widget.props['subtitle']}'),
+        value: _value,
+        onChanged: (v) {
+          setState(() => _value = v);
+          final fn = widget.props['onChanged'];
+          if (fn is LuaFunctionRef) fn.call([v]);
+          widget.onAction();
+        },
+      ),
     );
   }
 }
@@ -2020,15 +2079,19 @@ class _LuaCheckboxState extends State<_LuaCheckbox> {
 
   @override
   Widget build(BuildContext context) {
-    return CheckboxListTile(
-      title: Text('${widget.props['title'] ?? ''}'),
-      value: _value,
-      onChanged: (v) {
-        setState(() => _value = v ?? false);
-        final fn = widget.props['onChanged'];
-        if (fn is LuaFunctionRef) fn.call([_value]);
-        widget.onAction();
-      },
+    return WaterGlassInteractive(
+      kind: WaterGlassPressKind.tile,
+      glowClipRadius: 16,
+      child: CheckboxListTile(
+        title: Text('${widget.props['title'] ?? ''}'),
+        value: _value,
+        onChanged: (v) {
+          setState(() => _value = v ?? false);
+          final fn = widget.props['onChanged'];
+          if (fn is LuaFunctionRef) fn.call([_value]);
+          widget.onAction();
+        },
+      ),
     );
   }
 }
@@ -2105,17 +2168,21 @@ class _LuaRadioGroupState extends State<_LuaRadioGroup> {
       for (final o in options) {
         final val = o is Map ? o['value'] : o;
         final label = o is Map ? (o['label'] ?? o['value']) : o;
-        final tile = RadioListTile<Object?>(
-          title: Text('$label'),
-          value: val,
-          groupValue: _value,
-          contentPadding: horizontal ? EdgeInsets.zero : null,
-          onChanged: (v) {
-            setState(() => _value = v);
-            final fn = widget.props['onChanged'];
-            if (fn is LuaFunctionRef) fn.call([v]);
-            widget.onAction();
-          },
+        final tile = WaterGlassInteractive(
+          kind: WaterGlassPressKind.tile,
+          glowClipRadius: 16,
+          child: RadioListTile<Object?>(
+            title: Text('$label'),
+            value: val,
+            groupValue: _value,
+            contentPadding: horizontal ? EdgeInsets.zero : null,
+            onChanged: (v) {
+              setState(() => _value = v);
+              final fn = widget.props['onChanged'];
+              if (fn is LuaFunctionRef) fn.call([v]);
+              widget.onAction();
+            },
+          ),
         );
         tiles.add(horizontal ? Expanded(child: tile) : tile);
       }
@@ -2184,6 +2251,7 @@ class _LuaSegmentedState extends State<_LuaSegmented> {
     final button = SegmentedButton<Object?>(
       style: SegmentedButton.styleFrom(
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        overlayColor: glassTapOverlayColor(),
       ),
       segments: segments,
       selected: {_value ?? segments.first.value},
@@ -2199,6 +2267,7 @@ class _LuaSegmentedState extends State<_LuaSegmented> {
       context,
       button,
       borderRadius: BorderRadius.circular(999),
+      waterKind: WaterGlassPressKind.chip,
     );
   }
 }
@@ -2276,6 +2345,7 @@ class _LuaToggleButtonsState extends State<_LuaToggleButtons> {
       context,
       buttons,
       borderRadius: BorderRadius.circular(8),
+      waterKind: WaterGlassPressKind.chip,
     );
   }
 }

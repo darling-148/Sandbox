@@ -26,6 +26,7 @@ import '../config/ui_preferences.dart';
 import '../../ui/controllers/terminal_controller.dart';
 import '../../ui/lua/lua_view.dart';
 import '../../ui/widgets/glass_panel.dart';
+import '../../ui/widgets/water_glass_effects.dart';
 import '../utils/app_exit.dart';
 import 'lua_engine.dart';
 import 'love_bridge.dart';
@@ -39,7 +40,7 @@ class ScriptManager with WidgetsBindingObserver {
   static final ScriptManager instance = ScriptManager._();
 
   /// 内置默认脚本版本; 每次修改 assets/scripts/ 下任何 .lua 后 +1 以触发重新释放。
-  static const String _defaultScriptsVersion = '35';
+  static const String _defaultScriptsVersion = '36';
 
   final LuaEngine _engine = LuaEngine();
   final Map<String, LuaFunctionRef> _pages = {};
@@ -473,6 +474,66 @@ class ScriptManager with WidgetsBindingObserver {
     if (_extStorageGranted) return true;
     unawaited(requestExternalStoragePermission());
     return false;
+  }
+
+  /// 判断宿主路径是否存在。位于 proot rootfs 内的路径按 chroot 语义解析软链:
+  /// rootfs 里常见的绝对软链 (如 /usr/bin/sudo -> /etc/alternatives/sudo)
+  /// 在容器内指向 rootfs 自己, 但宿主侧直接 existsSync 会跟随到 Android 根目录,
+  /// 导致目标被判为不存在、Lua 环境管理误显示"未安装"。这里逐段解析软链并
+  /// 始终限制在 rootfs 内（相对目标基于软链所在目录，绝对目标从 rootfs 根开始）。
+  bool _hostPathExists(String path) {
+    final root = ubuntuPath.endsWith('/')
+        ? ubuntuPath.substring(0, ubuntuPath.length - 1)
+        : ubuntuPath;
+    var normalized = path.replaceAll('\\', '/');
+    while (normalized.length > 1 && normalized.endsWith('/')) {
+      normalized = normalized.substring(0, normalized.length - 1);
+    }
+    if (normalized != root && !normalized.startsWith('$root/')) {
+      return File(path).existsSync() || Directory(path).existsSync();
+    }
+    final rel = normalized == root
+        ? ''
+        : normalized.substring(root.length + 1);
+    final pending = <String>[
+      for (final part in rel.split('/'))
+        if (part.isNotEmpty) part,
+    ];
+    final resolved = <String>[];
+    var followed = 0;
+    while (pending.isNotEmpty) {
+      final part = pending.removeAt(0);
+      if (part == '.') continue;
+      if (part == '..') {
+        if (resolved.isNotEmpty) resolved.removeLast();
+        continue;
+      }
+      resolved.add(part);
+      final candidate = '$root/${resolved.join('/')}';
+      final type = FileSystemEntity.typeSync(candidate, followLinks: false);
+      if (type == FileSystemEntityType.notFound) return false;
+      if (type == FileSystemEntityType.link) {
+        if (++followed > 40) return false;
+        String target;
+        try {
+          target = Link(candidate).targetSync();
+        } catch (_) {
+          return false;
+        }
+        resolved.removeLast();
+        final targetParts = target.replaceAll('\\', '/').split('/');
+        if (target.startsWith('/')) resolved.clear();
+        pending.insertAll(0, [
+          for (final t in targetParts)
+            if (t.isNotEmpty) t,
+        ]);
+      } else if (pending.isNotEmpty &&
+          type != FileSystemEntityType.directory) {
+        return false;
+      }
+    }
+    return FileSystemEntity.typeSync(root, followLinks: false) !=
+        FileSystemEntityType.notFound;
   }
 
   // ==================== Agent 控制通道 (回环 TCP, 被动触发重载) ====================
@@ -1422,7 +1483,7 @@ class ScriptManager with WidgetsBindingObserver {
       if (a.isEmpty) return false;
       final p = '${a[0]}';
       if (!_ensureExternalAccess(p)) return false;
-      return File(p).existsSync() || Directory(p).existsSync();
+      return _hostPathExists(p);
     });
     e.registerHandler('delete_dir', (a) {
       if (a.isEmpty) return false;
@@ -1606,24 +1667,16 @@ class ScriptManager with WidgetsBindingObserver {
         },
       );
       if (focus) {
-        // spawn → 自动切到终端页 (按页面类型定位, 不依赖脚本硬编码索引)。
-        // 先立即聚焦让点击反馈无延迟；待终端标签真正创建完成后再聚焦一次，
-        // 避免异步准备环境期间停留在“暂无终端”，也避免跳转被弹窗关闭流程覆盖。
+        // spawn → 立即切到终端页 (按页面类型定位, 不依赖脚本硬编码索引)。
+        // 只聚焦一次: 重复聚焦会在用户已切走后把页面又拉回终端, 造成"卡在终端"。
         _focusTerminalTab(hc);
-        task.then<void>(
-          (_) => _focusTerminalTab(hc),
-          onError: (Object e) {
-            LuaLog.instance.error('spawn 启动失败: $e');
-          },
-        );
-      } else {
-        task.then<void>(
-          (_) {},
-          onError: (Object e) {
-            LuaLog.instance.error('spawn_bg 启动失败: $e');
-          },
-        );
       }
+      task.then<void>(
+        (_) {},
+        onError: (Object e) {
+          LuaLog.instance.error('${focus ? 'spawn' : 'spawn_bg'} 启动失败: $e');
+        },
+      );
     }
 
     e.registerHandler('spawn', (a) {
@@ -2326,12 +2379,17 @@ class ScriptManager with WidgetsBindingObserver {
   }
 
   /// 切到脚本里第一个「终端」类型的导航页 (供 spawn 自动聚焦, 不依赖硬编码索引)。
+  /// 与 MainPage 一致: 同时兼容内置 String 'terminal' 兜底页与 Map terminal()
+  /// 页面, 避免脚本未定义导航时聚焦失效。
   void _focusTerminalTab(HomeController hc) {
-    final idx = _navTabs.indexWhere(
-      (t) => t['page'] is Map && '${(t['page'] as Map)['type']}' == 'terminal',
-    );
+    final idx = _navTabs.indexWhere((t) {
+      final page = t['page'];
+      if (page is String) return page == 'terminal';
+      if (page is Map) return '${page['type']}' == 'terminal';
+      return false;
+    });
     if (idx < 0) return;
-    // 重复写入同一个值 Rx 不会通知；先清空确保二次聚焦仍能触发切页。
+    // 重复写入同一个值 Rx 不会通知；先清空确保再次聚焦仍能触发切页。
     if (hc.pendingMainTabIndex.value == idx) {
       hc.pendingMainTabIndex.value = null;
     }
@@ -2374,6 +2432,7 @@ class ScriptManager with WidgetsBindingObserver {
           materialStyle: 4,
           liveRefraction: false,
           padding: EdgeInsets.zero,
+          waterPress: WaterGlassPressKind.card,
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(22, 22, 22, 14),
             child: Column(
@@ -2414,13 +2473,16 @@ class ScriptManager with WidgetsBindingObserver {
     const pill = StadiumBorder();
     if (spec is! List || spec.isEmpty) {
       return [
-        TextButton(
-          style: TextButton.styleFrom(
-            shape: pill,
-            foregroundColor: Colors.black,
+        _waterDialogButton(
+          TextButton(
+            style: TextButton.styleFrom(
+              shape: pill,
+              foregroundColor: Colors.black,
+              overlayColor: glassTapOverlayColor(),
+            ),
+            onPressed: () => Get.back(),
+            child: const Text('关闭'),
           ),
-          onPressed: () => Get.back(),
-          child: const Text('关闭'),
         ),
       ];
     }
@@ -2448,50 +2510,62 @@ class ScriptManager with WidgetsBindingObserver {
       switch (variant) {
         case 'filled':
           out.add(
-            FilledButton(
-              style: FilledButton.styleFrom(
-                shape: pill,
-                backgroundColor: danger ? dangerColor : null,
-                foregroundColor: Colors.black,
+            _waterDialogButton(
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  shape: pill,
+                  backgroundColor: danger ? dangerColor : null,
+                  foregroundColor: Colors.black,
+                  overlayColor: glassTapOverlayColor(),
+                ),
+                onPressed: handle,
+                child: Text(label),
               ),
-              onPressed: handle,
-              child: Text(label),
             ),
           );
           break;
         case 'tonal':
           out.add(
-            FilledButton.tonal(
-              style: FilledButton.styleFrom(
-                shape: pill,
-                foregroundColor: Colors.black,
+            _waterDialogButton(
+              FilledButton.tonal(
+                style: FilledButton.styleFrom(
+                  shape: pill,
+                  foregroundColor: Colors.black,
+                  overlayColor: glassTapOverlayColor(),
+                ),
+                onPressed: handle,
+                child: Text(label),
               ),
-              onPressed: handle,
-              child: Text(label),
             ),
           );
           break;
         case 'outlined':
           out.add(
-            OutlinedButton(
-              style: OutlinedButton.styleFrom(
-                shape: pill,
-                foregroundColor: Colors.black,
+            _waterDialogButton(
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  shape: pill,
+                  foregroundColor: Colors.black,
+                  overlayColor: glassTapOverlayColor(),
+                ),
+                onPressed: handle,
+                child: Text(label),
               ),
-              onPressed: handle,
-              child: Text(label),
             ),
           );
           break;
         default:
           out.add(
-            TextButton(
-              style: TextButton.styleFrom(
-                shape: pill,
-                foregroundColor: Colors.black,
+            _waterDialogButton(
+              TextButton(
+                style: TextButton.styleFrom(
+                  shape: pill,
+                  foregroundColor: Colors.black,
+                  overlayColor: glassTapOverlayColor(),
+                ),
+                onPressed: handle,
+                child: Text(label),
               ),
-              onPressed: handle,
-              child: Text(label),
             ),
           );
       }
@@ -2515,21 +2589,27 @@ class ScriptManager with WidgetsBindingObserver {
         title: opts['title'] == null ? null : '${opts['title']}',
         content: Text(msg),
         actions: [
-          TextButton(
-            style: TextButton.styleFrom(
-              shape: const StadiumBorder(),
-              foregroundColor: Colors.black,
+          _waterDialogButton(
+            TextButton(
+              style: TextButton.styleFrom(
+                shape: const StadiumBorder(),
+                foregroundColor: Colors.black,
+                overlayColor: glassTapOverlayColor(),
+              ),
+              onPressed: () => Get.back(result: false),
+              child: Text('${opts['cancel_text'] ?? '取消'}'),
             ),
-            onPressed: () => Get.back(result: false),
-            child: Text('${opts['cancel_text'] ?? '取消'}'),
           ),
-          TextButton(
-            style: TextButton.styleFrom(
-              shape: const StadiumBorder(),
-              foregroundColor: Colors.black,
+          _waterDialogButton(
+            TextButton(
+              style: TextButton.styleFrom(
+                shape: const StadiumBorder(),
+                foregroundColor: Colors.black,
+                overlayColor: glassTapOverlayColor(),
+              ),
+              onPressed: () => Get.back(result: true),
+              child: Text('${opts['ok_text'] ?? '确定'}'),
             ),
-            onPressed: () => Get.back(result: true),
-            child: Text('${opts['ok_text'] ?? '确定'}'),
           ),
         ],
       ),
@@ -2557,21 +2637,27 @@ class ScriptManager with WidgetsBindingObserver {
           decoration: InputDecoration(hintText: '${opts['hint'] ?? ''}'),
         ),
         actions: [
-          TextButton(
-            style: TextButton.styleFrom(
-              shape: const StadiumBorder(),
-              foregroundColor: Colors.black,
+          _waterDialogButton(
+            TextButton(
+              style: TextButton.styleFrom(
+                shape: const StadiumBorder(),
+                foregroundColor: Colors.black,
+                overlayColor: glassTapOverlayColor(),
+              ),
+              onPressed: () => Get.back(result: null),
+              child: Text('${opts['cancel_text'] ?? '取消'}'),
             ),
-            onPressed: () => Get.back(result: null),
-            child: Text('${opts['cancel_text'] ?? '取消'}'),
           ),
-          TextButton(
-            style: TextButton.styleFrom(
-              shape: const StadiumBorder(),
-              foregroundColor: Colors.black,
+          _waterDialogButton(
+            TextButton(
+              style: TextButton.styleFrom(
+                shape: const StadiumBorder(),
+                foregroundColor: Colors.black,
+                overlayColor: glassTapOverlayColor(),
+              ),
+              onPressed: () => Get.back(result: controller.text),
+              child: Text('${opts['ok_text'] ?? '确定'}'),
             ),
-            onPressed: () => Get.back(result: controller.text),
-            child: Text('${opts['ok_text'] ?? '确定'}'),
           ),
         ],
       ),
@@ -2679,23 +2765,38 @@ class _CountdownDialogState extends State<_CountdownDialog> {
       title: widget.title,
       content: Text('${_seconds}s 后自动回退。请确认脚本正常工作后点击"保留更改"。'),
       actions: [
-        TextButton(
-          style: TextButton.styleFrom(
-            shape: const StadiumBorder(),
-            foregroundColor: Colors.black,
+        _waterDialogButton(
+          TextButton(
+            style: TextButton.styleFrom(
+              shape: const StadiumBorder(),
+              foregroundColor: Colors.black,
+              overlayColor: glassTapOverlayColor(),
+            ),
+            onPressed: _resolved ? null : () => _resolve(widget.onRollback),
+            child: const Text('回退'),
           ),
-          onPressed: _resolved ? null : () => _resolve(widget.onRollback),
-          child: const Text('回退'),
         ),
-        TextButton(
-          style: TextButton.styleFrom(
-            shape: const StadiumBorder(),
-            foregroundColor: Colors.black,
+        _waterDialogButton(
+          TextButton(
+            style: TextButton.styleFrom(
+              shape: const StadiumBorder(),
+              foregroundColor: Colors.black,
+              overlayColor: glassTapOverlayColor(),
+            ),
+            onPressed: _resolved ? null : () => _resolve(widget.onKeep),
+            child: const Text('保留更改'),
           ),
-          onPressed: _resolved ? null : () => _resolve(widget.onKeep),
-          child: const Text('保留更改'),
         ),
       ],
     );
   }
+}
+
+/// 对话框动作按钮统一套一层水玻璃按压反馈（仅全局样式 5 生效）。
+Widget _waterDialogButton(Widget child) {
+  return WaterGlassInteractive(
+    kind: WaterGlassPressKind.button,
+    glowClipRadius: 22,
+    child: child,
+  );
 }

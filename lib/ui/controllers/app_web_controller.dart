@@ -20,8 +20,8 @@ abstract class AppWebController {
   Future<void> setKeyboardOverlap(double overlap);
 
   /// 标签/页面/应用是否处于前台可见状态。
-  /// 不可见时暂停网页媒体与动画、禁用 JS 执行, 避免隐藏标签后台空耗 CPU/电量;
-  /// 恢复时重新启用并补装页面脚本。
+  /// 不可见时仅轻量暂停媒体与 CSS 动画, **不禁用 JS、不伪造页面可见性**:
+  /// WebUI (尤其是 WebSocket + 心跳) 必须在切换底部导航/标签后保持连接不断开。
   Future<void> setActive(bool active);
   void dispose();
 }
@@ -160,28 +160,23 @@ class AppWeb {
     })();
   ''';
 
-  /// 隐藏标签/退后台时暂停网页: 通知页面进入不可见状态、暂停音视频、冻结 CSS 动画与过渡。
+  /// 隐藏标签/退后台时暂停网页: **只**暂停音视频与冻结 CSS 动画/过渡。
+  /// 注意: 不能伪造 document.hidden / visibilityState, 也不能派发
+  /// visibilitychange / blur —— 否则页面 JS 会认为自己被切走而主动断开
+  /// WebSocket / 停止心跳, 切回后无法恢复连接。
   static const String powerPauseJs = '''
     (function() {
       try {
-        var wasPaused = window.__wvPowerPaused === true;
+        if (window.__wvPowerPaused === true) return;
         window.__wvPowerPaused = true;
-        if (!window.__wvVisibilityPatched) {
-          window.__wvVisibilityPatched = true;
-          try {
-            Object.defineProperty(document, 'hidden', {
-              configurable: true,
-              get: function() { return window.__wvPowerPaused === true; }
-            });
-            Object.defineProperty(document, 'visibilityState', {
-              configurable: true,
-              get: function() { return window.__wvPowerPaused === true ? 'hidden' : 'visible'; }
-            });
-          } catch (e) {}
-        }
         var media = document.querySelectorAll('video,audio');
         for (var i = 0; i < media.length; i++) {
-          try { media[i].pause(); } catch (e) {}
+          try {
+            if (!media[i].paused) {
+              media[i].setAttribute('data-wv-paused', '1');
+              media[i].pause();
+            }
+          } catch (e) {}
         }
         if (!document.getElementById('__wvPowerPauseStyle')) {
           var st = document.createElement('style');
@@ -189,25 +184,20 @@ class AppWeb {
           st.textContent = '*,*::before,*::after{animation-play-state:paused !important;transition:none !important;}';
           (document.head || document.documentElement).appendChild(st);
         }
-        if (!wasPaused) {
-          try { document.dispatchEvent(new Event('visibilitychange')); } catch (e) {}
-          try { window.dispatchEvent(new Event('blur')); } catch (e) {}
-        }
       } catch (e) {}
     })();
   ''';
 
-  /// 回到前台时恢复网页可见状态与动画/过渡。
+  /// 回到前台时清理暂停状态并恢复动画/过渡 (不主动播放媒体, 不伪造事件)。
   static const String powerResumeJs = '''
     (function() {
       try {
-        var wasPaused = window.__wvPowerPaused === true;
         window.__wvPowerPaused = false;
         var st = document.getElementById('__wvPowerPauseStyle');
         if (st && st.parentNode) st.parentNode.removeChild(st);
-        if (wasPaused) {
-          try { document.dispatchEvent(new Event('visibilitychange')); } catch (e) {}
-          try { window.dispatchEvent(new Event('focus')); } catch (e) {}
+        var media = document.querySelectorAll('video[data-wv-paused],audio[data-wv-paused]');
+        for (var i = 0; i < media.length; i++) {
+          try { media[i].removeAttribute('data-wv-paused'); } catch (e) {}
         }
       } catch (e) {}
     })();
@@ -294,7 +284,6 @@ class SystemWebController implements AppWebController {
   }
 
   Future<void> _installPageScripts() async {
-    if (!_active) return;
     try {
       await _c.runJavaScript(AppWeb.disableZoomJs);
     } catch (_) {}
@@ -318,19 +307,13 @@ class SystemWebController implements AppWebController {
 
   Future<void> _applyActive(bool active) async {
     if (_active != active) return;
+    // 关键: 始终保留 JavaScriptMode.unrestricted, 保持 WebSocket/心跳常驻。
+    // 仅做低干扰的媒体/CSS 暂停与清理; 页面可见性事件一律不伪造、不派发。
     if (!active) {
       try {
         await _c.runJavaScript(AppWeb.powerPauseJs);
       } catch (_) {}
-      if (_active) return;
-      try {
-        await _c.setJavaScriptMode(JavaScriptMode.disabled);
-      } catch (_) {}
     } else {
-      try {
-        await _c.setJavaScriptMode(JavaScriptMode.unrestricted);
-      } catch (_) {}
-      if (!_active) return;
       try {
         await _c.runJavaScript(AppWeb.powerResumeJs);
       } catch (_) {}
@@ -339,7 +322,6 @@ class SystemWebController implements AppWebController {
   }
 
   Future<void> _applyKeyboardOverlap() async {
-    if (!_active) return;
     try {
       await _c.runJavaScript(
         AppWeb.keyboardOverlapJs(_keyboardOverlap),

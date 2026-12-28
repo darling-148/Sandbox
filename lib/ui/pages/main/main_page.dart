@@ -594,8 +594,6 @@ class _MainPageState extends State<MainPage> {
                         opacity: glassOpacity,
                         blur: homeController.glassNavBlurSigma,
                         color: fill,
-                        stacked: true,
-                        glow: 0.62,
                         child: const SizedBox.expand(),
                       ),
                     ),

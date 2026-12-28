@@ -330,7 +330,8 @@ class _TabStripState extends State<TabStrip>
         if (widget.onClose != null) ...[
           const SizedBox(width: 2),
           _TabCloseButton(
-            color: fg,
+            // 选中标签的关闭 × 使用红色，未选中保持普通前景色。
+            color: active ? Colors.red : fg,
             accent: widget.activeColor,
             onTap: () => widget.onClose!(index),
           ),

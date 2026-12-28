@@ -205,7 +205,7 @@ opencode AI 助手（在 `/root` 中启动 opencode）、应用设置。其中�
   「跑酷」（`keepalive = false`，切走即销毁，含得分事件与重开按钮）、「横屏」（顺 / 逆时针旋转渲染）、
   「多指」（多点触摸）、「物理」（Box2D）、「诊断」（引擎模块全面验证）、「输入」（IME 文字输入）、
   「线程」（3 个 worker 线程 + Channel 回传）、「传感器」（加速度计 / 陀螺仪）。
-- **音乐**：三个页内标签——「在线搜索」（基于 BugPk 网易云音乐代理 API，支持搜索、播放、进度、
+- **音乐**：三个页内标签——「在线搜索」（基于网易云音乐代理 API，支持搜索、播放、进度、
   歌词同步、封面与系统媒体按键）、「本地音乐」（选择音乐目录，扫描常见音频格式与 `.lrc` 歌词 /
   封面，支持播放列表、进度拖动与媒体按键）、「设置」（修改 / 恢复默认 API 端点）。
   `sandbox/audio_player.lua` 提供统一播放能力，在线与本地播放共享同一个系统媒体会话。
@@ -244,7 +244,6 @@ Sandbox_Empty_Skin-v{version}.zip            # 空皮肤（仅 agent/ sandbox/ a
 - [**opencode**](https://opencode.ai)：终端 AI coding agent
 - [**LÖVE (love2d)**](https://love2d.org)：Lua 游戏框架
 - [**Flutter**](https://flutter.dev)：跨平台 UI 框架
-- [**BugPk**](https://api.bugpk.com)：默认皮肤在线音乐使用的网易云音乐 API 代理
 
 ---
 

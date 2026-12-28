@@ -221,10 +221,12 @@ class _AppearanceSettingsPageState extends State<AppearanceSettingsPage> {
           ),
         ),
       );
-      if (_home.glassStyle.value == 5) {
-        return withoutGlassTapFlash(context, page);
-      }
-      return page;
+      // 保持 Theme 包裹层结构稳定，仅切换 data，避免切换玻璃样式时页面重挂载。
+      return glassTapFlashScope(
+        context,
+        page,
+        enabled: _home.glassStyle.value == 5,
+      );
     });
   }
 

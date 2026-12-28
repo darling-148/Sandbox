@@ -269,7 +269,7 @@ function card(title, children, o)
   if children == nil and type(title) == "table" then return comp("card", { children = title }) end
   o=o or {}; o.title=title; o.children=children; return comp("card", o)
 end
-function section(title, children) return comp("section", { title=title, children=children }) end
+function section(title, children, o) o=o or {}; o.title=title; o.children=children; return comp("section", o) end
 function expansion(title, children, o) o=o or {}; o.title=title; o.children=children; return comp("expansion", o) end
 
 -- 通用多标签视图 (可用于自定义导航页):

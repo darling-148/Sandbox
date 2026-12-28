@@ -66,6 +66,22 @@ Widget withoutGlassTapFlash(BuildContext context, Widget child) {
   return Theme(data: glassTapFlashFreeTheme(Theme.of(context)), child: child);
 }
 
+/// 始终以同一 [Theme] 组件包裹 [child]，仅按 [enabled] 切换是否去除点击白底。
+///
+/// 在页面根部用条件分支决定是否包 [Theme] 会让样式 5 与其它样式之间切换时
+/// 整棵子树被卸载重建（例如音乐页的 lifecycle 被 dispose 后停止播放）。
+Widget glassTapFlashScope(
+  BuildContext context,
+  Widget child, {
+  required bool enabled,
+}) {
+  final base = Theme.of(context);
+  return Theme(
+    data: enabled ? glassTapFlashFreeTheme(base) : base,
+    child: child,
+  );
+}
+
 /// 水玻璃（样式 5）下按钮显式 `overlayColor` 用透明值，其它样式返回 null
 /// 保留原 Material 按压反馈。用于 `styleFrom(overlayColor: ...)`：
 /// 显式 style 的 overlayColor 会覆盖外层 Theme，必须在调用处传入。

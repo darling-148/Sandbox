@@ -437,11 +437,13 @@ class _MainPageState extends State<MainPage> {
         ),
       );
       // 水玻璃样式下整页禁用 Material 点击白底（水波纹 / 高亮 / overlay）；
-      // 其它样式原样返回，保持原有交互反馈。
-      if (homeController.glassStyle.value == 5) {
-        return withoutGlassTapFlash(context, body);
-      }
-      return body;
+      // 其它样式保持原有交互反馈。始终使用同一 Theme 包裹层，只切换 data，
+      // 避免样式切换时整棵子树重建（会卸载音乐页 lifecycle 导致停止播放）。
+      return glassTapFlashScope(
+        context,
+        body,
+        enabled: homeController.glassStyle.value == 5,
+      );
     });
   }
 

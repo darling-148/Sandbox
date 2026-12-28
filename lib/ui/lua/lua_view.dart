@@ -1677,10 +1677,41 @@ class LuaRenderer {
 
   Widget _section(BuildContext context, Map node) {
     final title = node['title'];
+    // stacked = true：恢复分组底部托底玻璃卡片，分组标题与内部上层卡片
+    // 一起嵌套在这张底卡内（主页「探索能力」「关于」）。
+    if (node['stacked'] == true) {
+      return GlassPanel(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        opacity: _cardOpacity,
+        blur: _cardBlur,
+        homeCard: true,
+        // Builder 取玻璃内部主题（深色玻璃下自动白字），
+        // 并把该内部 context 传给所有 Lua 子组件解析颜色。
+        child: Builder(
+          builder: (inner) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (title != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                  child: Text(
+                    '$title',
+                    style: Theme.of(inner).textTheme.labelLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: Theme.of(inner).colorScheme.primary,
+                    ),
+                  ),
+                ),
+              ..._children(inner, node['children']),
+            ],
+          ),
+        ),
+      );
+    }
     // 分组标题重新放回玻璃卡片上：标题文字包一层轻玻璃托底，
     // 与主卡片同一套材质参数；标题卡片与内部 card 是兄弟节点，
     // 不会把内部 card 降级成第二层玻璃。
-    // 例：主页「关于」、网络页各分组标题均显示在卡片上。
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,

@@ -79,9 +79,11 @@ flutter:
     - assets/scripts/games/runner/
     - assets/scripts/games/bounce/
     - assets/scripts/games/syscheck/
+    - assets/scripts/games/demo/
     - assets/scripts/apps/
     - assets/scripts/music/
     - assets/scripts/sandbox/
+    - assets/scripts/widgets/
     - assets/scripts/agent.lua
     - assets/scripts/recorder.lua
     - assets/scripts/agent/

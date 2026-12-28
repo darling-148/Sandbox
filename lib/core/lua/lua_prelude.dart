@@ -269,6 +269,8 @@ function card(title, children, o)
   if children == nil and type(title) == "table" then return comp("card", { children = title }) end
   o=o or {}; o.title=title; o.children=children; return comp("card", o)
 end
+-- section: 分组默认带底部叠层玻璃底卡（内部 card 成为上层卡片）；
+-- 传 stacked=false 可关闭叠层（标题回退为轻玻璃托底）、由 Lua 项目自行控制。
 function section(title, children, o) o=o or {}; o.title=title; o.children=children; return comp("section", o) end
 function expansion(title, children, o) o=o or {}; o.title=title; o.children=children; return comp("expansion", o) end
 

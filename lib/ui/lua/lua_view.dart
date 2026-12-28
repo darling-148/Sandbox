@@ -1677,14 +1677,16 @@ class LuaRenderer {
 
   Widget _section(BuildContext context, Map node) {
     final title = node['title'];
-    // stacked = true：恢复分组底部托底玻璃卡片，分组标题与内部上层卡片
-    // 一起嵌套在这张底卡内（主页「探索能力」「关于」）。
-    if (node['stacked'] == true) {
+    // 分组底部叠层卡片（默认开启，Lua 可传 stacked = false 关闭）：
+    // 外层托底玻璃卡片包裹分组标题与内部上层卡片；水玻璃（样式 5）下
+    // 底卡也参与按压缩放 / 倾斜回弹抖动，与内部卡片保持同一套交互。
+    if (node['stacked'] != false) {
       return GlassPanel(
         padding: const EdgeInsets.symmetric(vertical: 6),
         opacity: _cardOpacity,
         blur: _cardBlur,
         homeCard: true,
+        waterPress: WaterGlassPressKind.card,
         // Builder 取玻璃内部主题（深色玻璃下自动白字），
         // 并把该内部 context 传给所有 Lua 子组件解析颜色。
         child: Builder(

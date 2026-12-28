@@ -2078,6 +2078,7 @@ app.page("home", function(ctx)
     }, { stacked = true }),
 
     -- 动态贴图: 用 loadlua 切换 widgets/ 里的样式模块 (按需加载、用完即弃)
+    -- section 默认带底部叠层玻璃底卡；传 { stacked = false } 可关闭叠层效果
     section("动态贴图 (loadlua)", {
       (function()
         local sel = state("home.sticker", 1)
@@ -2093,7 +2094,7 @@ app.page("home", function(ctx)
           row(btns, { gap = 8 }),
         })
       end)(),
-    }),
+    }, { stacked = true }),
 
     -- opencode / 环境
     section("Agent 环境 (opencode)", {
@@ -2132,7 +2133,7 @@ app.page("home", function(ctx)
           return rows
         end)(), { gap = 2 }),
       }),
-    }),
+    }, { stacked = true }),
 
     section("关于", {
       card("主页顶栏按钮", {

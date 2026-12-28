@@ -1759,7 +1759,10 @@ app.page("gallery", function()
 
   return tabs({
     active = t.get(),
-    onSelect = function(i) t.set(i) end,
+    onSelect = function(i)
+      if i == 2 then reactive("game.score").set("0") end
+      t.set(i)
+    end,
     items = {
       { title = "基础", icon = "text_fields",
         content = lifecycle({ child = gallery_basic(), onShow = typer_start, onHide = typer_stop }) },
@@ -1905,17 +1908,21 @@ app.page("games", function()
               text("", { bind = "game.score", size = 22, weight = "bold", color = "primary" }),
             }, { cross = "center" }),
           }),
-          love{
-            id = 1, game = SCRIPTS .. "/games/runner", height = 320, keepalive = false,
+          expanded(love{
+            id = 1, game = SCRIPTS .. "/games/runner", keepalive = false,
             onEvent = function(msg)
               if type(msg) == "table" then
+                if msg.type == "start" then reactive("game.score").set("0") end
                 local v = (msg.data and msg.data.value) or msg.value or (msg.data and msg.data.score) or msg.score
                 if type(v) == "number" then reactive("game.score").set(tostring(math.floor(v))) end
               end
             end,
-          },
-          button("重开", function() love.send(1, "reset") end, { icon = "refresh", variant = "tonal" }),
-        }, { gap = 10 }),
+          }),
+          button("重开", function()
+            reactive("game.score").set("0")
+            love.send(1, "reset")
+          end, { icon = "refresh", variant = "tonal" }),
+        }, { fill = true, gap = 10 }),
       },
       {
         title = "横屏", icon = "screen_rotation",
@@ -1946,7 +1953,7 @@ app.page("games", function()
         content = column({
           card({ text("多点触摸测试", { weight = "bold" }),
             text("多个手指同时触摸, 每个手指显示不同颜色的圆圈。", { size = 12, color = "onSurface" }) }),
-          expanded(love{ id = 6, game = SCRIPTS .. "/games/multitouch", keepalive = false }),
+          expanded(love{ id = 5, game = SCRIPTS .. "/games/multitouch", keepalive = false }),
         }, { fill = true, gap = 10 }),
       },
       {
@@ -1954,7 +1961,6 @@ app.page("games", function()
         content = column({
           card({ text("Box2D 物理引擎测试", { weight = "bold" }),
             text("点击屏幕生成小球, 受重力下落, 相互碰撞。", { size = 12, color = "onSurface" }) }),
-          -- 与「多指」共用 id 6: 两者都是 keepalive=false, tabs keepalive=false 保证切走即销毁进程
           expanded(love{ id = 6, game = SCRIPTS .. "/games/physics", keepalive = false }),
         }, { fill = true, gap = 10 }),
       },
@@ -1963,7 +1969,7 @@ app.page("games", function()
         content = column({
           card({ text("引擎能力全面验证", { weight = "bold" }),
             text("测试图形/音频/文件系统/物理/数学/图像/字体等模块。", { size = 12, color = "onSurface" }) }),
-          expanded(love{ id = 5, game = SCRIPTS .. "/games/syscheck", keepalive = false }),
+          expanded(love{ id = 8, game = SCRIPTS .. "/games/syscheck", keepalive = false }),
         }, { fill = true, gap = 10 }),
       },
       {
@@ -1971,7 +1977,7 @@ app.page("games", function()
         content = column({
           card({ text("文字输入测试", { weight = "bold" }),
             text("在画布上聚焦后直接用键盘/输入法打字，实时回显 + 事件记录。", { size = 12, color = "onSurface" }) }),
-          expanded(love{ id = 8, game = SCRIPTS .. "/games/text_input", keepalive = false, ime = true }),
+          expanded(love{ id = 9, game = SCRIPTS .. "/games/text_input", keepalive = false, ime = true }),
         }, { fill = true, gap = 10 }),
       },
       {
@@ -1980,7 +1986,7 @@ app.page("games", function()
           card({ text("多线程测试", { weight = "bold" }),
             text("3 个 worker 线程并行: 计数器、素数搜索、斐波那契。通过 Channel 把结果推回主线程实时显示。",
               { size = 12, color = "onSurface" }) }),
-          expanded(love{ id = 9, game = SCRIPTS .. "/games/thread_demo", keepalive = false }),
+          expanded(love{ id = 1, game = SCRIPTS .. "/games/thread_demo", keepalive = false }),
         }, { fill = true, gap = 10 }),
       },
       {
@@ -1989,7 +1995,7 @@ app.page("games", function()
           card({ text("传感器测试", { weight = "bold" }),
             text("加速度计驱动小球运动，陀螺仪显示方向。点击画面开关传感器。",
               { size = 12, color = "onSurface" }) }),
-          expanded(love{ id = 3, game = SCRIPTS .. "/games/sensor_demo", keepalive = false }),
+          expanded(love{ id = 2, game = SCRIPTS .. "/games/sensor_demo", keepalive = false }),
         }, { fill = true, gap = 10 }),
       },
     },
@@ -2075,10 +2081,9 @@ app.page("home", function(ctx)
         feature_card("folder_open_outlined",     "文件存储", "读写 / 目录 / SQLite",      2, "orange"),
         feature_card("sports_esports_outlined",  "love2d",  "小游戏 · 生命周期演示",     6, "pink"),
       }, { gap = 10 }),
-    }, { stacked = true }),
+    }),
 
     -- 动态贴图: 用 loadlua 切换 widgets/ 里的样式模块 (按需加载、用完即弃)
-    -- section 默认带底部叠层玻璃底卡；传 { stacked = false } 可关闭叠层效果
     section("动态贴图 (loadlua)", {
       (function()
         local sel = state("home.sticker", 1)
@@ -2094,7 +2099,7 @@ app.page("home", function(ctx)
           row(btns, { gap = 8 }),
         })
       end)(),
-    }, { stacked = true }),
+    }),
 
     -- opencode / 环境
     section("Agent 环境 (opencode)", {
@@ -2133,7 +2138,7 @@ app.page("home", function(ctx)
           return rows
         end)(), { gap = 2 }),
       }),
-    }, { stacked = true }),
+    }),
 
     section("关于", {
       card("主页顶栏按钮", {
@@ -2166,7 +2171,7 @@ app.page("home", function(ctx)
         tile("设备", { subtitle = tostring(dev.brand or "?") .. " " .. tostring(dev.model or "") ..
           "  ·  Android " .. tostring(dev.osVersion or "?"), icon = "smartphone" }),
       }),
-    }, { stacked = true }),
+    }),
   }
 end)
 

@@ -236,12 +236,10 @@ app.actions({
 | 构造                                              | 说明                                                     |
 | ------------------------------------------------- | -------------------------------------------------------- |
 | `card(title, children)` / `card(children)`    | 毛玻璃卡片                                               |
-| `section(title, children, {stacked=true})`      | 带标题分组。默认带底部叠层玻璃底卡 + 内部上层卡片,水玻璃下底卡也会按压缩放/回弹抖动;`stacked=false` 关闭叠层(标题回退为轻玻璃托底) |
+| `section(title, children)`                      | 带标题分组                                               |
 | `expansion(title, children, {icon})`            | 可展开面板                                               |
 | `tabs({...})`                                   | 页内多标签(见[第一部分](#页内多标签))                     |
 | `lifecycle({child, onShow, onHide, onDispose})` | 可见性生命周期包裹(见[动态加载](#十一动态加载与生命周期)) |
-
-> **分组叠层效果由 Lua 控制**: `section(..., { stacked = true })` 开启底部玻璃托底卡片, 内部 `card` 作为上层卡片叠在底卡上; 传 `{ stacked = false }` 可关闭该分组的叠层, 回退为标题轻玻璃托底 + 普通卡片。
 
 ---
 

@@ -12,6 +12,7 @@ local function reset()
   spawn = 1.0
   gameover = false
   host.emit("start", {})
+  host.emit("score", { value = 0 })
 end
 
 local function jump()

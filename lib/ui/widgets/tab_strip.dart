@@ -227,6 +227,8 @@ class _TabStripState extends State<TabStrip>
           opacity: widget.opacity,
           blur: widget.blur,
           color: topBarBubbleFill(widget.activeColor, widget.opacity),
+          stacked: true,
+          glow: 0.62,
           child: const SizedBox.expand(),
         ),
       ),

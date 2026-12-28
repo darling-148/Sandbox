@@ -145,6 +145,16 @@ class GlassPanel extends StatelessWidget {
   /// 可选：覆盖水玻璃触摸辉光的默认水蓝色。
   final Color? waterGlowColor;
 
+  /// 叠层玻璃强度（0..1）：不传时根据是否嵌在另一块玻璃里自动判断。
+  ///
+  /// 玻璃内部的第二层玻璃（按钮、标签、子卡片等）会自动提高密度与
+  /// 边缘高光，形成「玻璃叠玻璃」的卡片叠层效果；所有玻璃样式共用。
+  final double? density;
+
+  /// 额外的边缘高光（0..1）：选中气泡 / 叠层外圈等需要更明显的
+  /// 玻璃质感时使用。
+  final double? glow;
+
   const GlassPanel({
     super.key,
     required this.child,
@@ -159,6 +169,8 @@ class GlassPanel extends StatelessWidget {
     this.materialStyle,
     this.waterPress,
     this.waterGlowColor,
+    this.density,
+    this.glow,
   });
 
   @override
@@ -218,6 +230,13 @@ class GlassPanel extends StatelessWidget {
           style == 4 ||
           style == 5 ||
           style == 7;
+      // 叠层玻璃（所有玻璃样式共用）：第二层玻璃（卡片里的按钮 / 标签 /
+      // 子卡片 / 选中气泡等）自动获得更强的浓度与边缘高光，形成
+      // 「玻璃叠玻璃」的卡片叠层效果；顶层默认不叠加。
+      final effectiveDensity = (density ?? (isSecondLayer ? 1.0 : 0.0))
+          .clamp(0.0, 1.0)
+          .toDouble();
+      final effectiveGlow = (glow ?? 0.0).clamp(0.0, 1.0).toDouble();
       // 导航栏（[chrome]）使用独立传入的导航栏模糊参数；
       // 主页卡片（[homeCard]）直接使用主页卡片模糊度，不受滚动抑制；
       // 其余面板：第二层卡片用二层卡片模糊，顶层按原逻辑处理。
@@ -297,6 +316,8 @@ class GlassPanel extends StatelessWidget {
               borderStrength: borderStrength,
               depth: depth,
               refraction: refraction,
+              density: effectiveDensity,
+              glow: effectiveGlow,
             ),
           ),
         );
@@ -366,6 +387,8 @@ class GlassPanel extends StatelessWidget {
                 child: LightweightLiquidGlass(
                   shape: LiquidRoundedSuperellipse(borderRadius: radius),
                   settings: secondSettings,
+                  densityFactor: effectiveDensity,
+                  indicatorWeight: effectiveGlow,
                   borderStrength: borderStrength,
                   realism: passThrough.realism,
                   child: panelContent,
@@ -425,7 +448,9 @@ class GlassPanel extends StatelessWidget {
                     highlightScale: material.highlightScale,
                     refraction: refraction,
                     normalizedOpacity: normalizedOpacity,
-                    nested: false,
+                    nested: glassDepth > 0,
+                    density: effectiveDensity,
+                    glow: effectiveGlow,
                   ),
                   child: panelContent,
                 ),
@@ -459,6 +484,8 @@ class GlassPanel extends StatelessWidget {
           child: LightweightLiquidGlass(
             shape: LiquidRoundedSuperellipse(borderRadius: radius),
             settings: settings,
+            densityFactor: effectiveDensity,
+            indicatorWeight: effectiveGlow,
             // 外形边界强度：0 时完全去掉描边高光，只保留玻璃底色。
             borderStrength: borderStrength,
             // 厚玻璃真实感（倒角折光 / 色散 / 内侧阴影 / 底部焦散）。
@@ -481,14 +508,18 @@ class GlassPanel extends StatelessWidget {
     required double borderStrength,
     required double depth,
     required double refraction,
+    double density = 0.0,
+    double glow = 0.0,
   }) {
-    final borderWidth = ((depth / 32) * material.borderScale)
-        .clamp(0.5, 3.5)
-        .toDouble();
+    final borderWidth =
+        (((depth / 32) * material.borderScale) * (1.0 + density * 0.12))
+            .clamp(0.5, 3.5)
+            .toDouble();
     final highlight =
         ((0.08 + (refraction - 1.0) * 0.55) *
                 material.highlightScale *
-                borderStrength)
+                borderStrength *
+                (1.0 + density * 0.20 + glow * 0.18))
             .clamp(0.0, 0.9)
             .toDouble();
     final hasBackdrop = blurSigma > 0.01;
@@ -498,8 +529,11 @@ class GlassPanel extends StatelessWidget {
     final filter = ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma);
     final borderAlpha = borderStrength <= 0.001
         ? 0.0
-        : (highlight + normalizedOpacity * 0.30 * borderStrength)
-            .clamp(0.12, 0.75)
+        : (highlight +
+                  normalizedOpacity * 0.30 * borderStrength +
+                  density * 0.05 +
+                  glow * 0.08)
+            .clamp(0.12, 0.82)
             .toDouble();
     final content2 = Container(
       // padding 已由调用方包在传入内容外层（glassChild），这里不再重复。
@@ -542,6 +576,8 @@ class _GlassRimPainter extends CustomPainter {
     required this.refraction,
     required this.normalizedOpacity,
     required this.nested,
+    this.density = 0.0,
+    this.glow = 0.0,
   });
 
   final double radius;
@@ -552,6 +588,8 @@ class _GlassRimPainter extends CustomPainter {
   final double refraction;
   final double normalizedOpacity;
   final bool nested;
+  final double density;
+  final double glow;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -559,18 +597,24 @@ class _GlassRimPainter extends CustomPainter {
     final rect = Offset.zero & size;
     final shape = LiquidRoundedSuperellipse(borderRadius: radius);
     final path = shape.getOuterPath(rect);
-    final borderWidth = ((depth / 32) * borderScale)
-        .clamp(0.5, 3.2)
-        .toDouble();
+    final borderWidth =
+        (((depth / 32) * borderScale) * (1.0 + density * 0.15 + glow * 0.10))
+            .clamp(0.5, 3.2)
+            .toDouble();
     final highlight =
         ((0.08 + (refraction - 1.0) * 0.55) *
                 highlightScale *
-                borderStrength)
+                borderStrength *
+                (1.0 + density * 0.22 + glow * 0.20))
             .clamp(0.0, 0.9)
             .toDouble();
-    final borderAlpha = (highlight + normalizedOpacity * 0.30 * borderStrength)
-        .clamp(0.14, 0.82)
-        .toDouble();
+    final borderAlpha =
+        (highlight +
+                normalizedOpacity * 0.30 * borderStrength +
+                density * 0.05 +
+                glow * 0.10)
+            .clamp(0.14, 0.88)
+            .toDouble();
     // 高光沿顶左→底右衰减，和实时折射的 135° 主光源方向一致。
     final shader = LinearGradient(
       begin: Alignment.topLeft,
@@ -608,7 +652,9 @@ class _GlassRimPainter extends CustomPainter {
         highlightScale != oldDelegate.highlightScale ||
         refraction != oldDelegate.refraction ||
         normalizedOpacity != oldDelegate.normalizedOpacity ||
-        nested != oldDelegate.nested;
+        nested != oldDelegate.nested ||
+        density != oldDelegate.density ||
+        glow != oldDelegate.glow;
   }
 
   // 值相等时让 CustomPaint 跳过不必要的重绘（例如脚本 state 变化触发整页
@@ -624,7 +670,9 @@ class _GlassRimPainter extends CustomPainter {
             highlightScale == other.highlightScale &&
             refraction == other.refraction &&
             normalizedOpacity == other.normalizedOpacity &&
-            nested == other.nested;
+            nested == other.nested &&
+            density == other.density &&
+            glow == other.glow;
   }
 
   @override
@@ -637,6 +685,8 @@ class _GlassRimPainter extends CustomPainter {
     refraction,
     normalizedOpacity,
     nested,
+    density,
+    glow,
   );
 }
 
@@ -928,6 +978,13 @@ class GlassButtonSurface extends StatelessWidget {
   /// 可选：水玻璃（全局样式 5）下的交互形态；默认不附加动效。
   final WaterGlassPressKind? waterPress;
 
+  /// 叠层玻璃按键：在按键下方再垫一层稍大的玻璃气泡，
+  /// 让选中的玻璃按键看起来像是叠在另一层玻璃上（所有玻璃样式共用）。
+  final bool stacked;
+
+  /// 额外的边缘高光（0..1）。
+  final double glow;
+
   const GlassButtonSurface({
     super.key,
     required this.child,
@@ -937,18 +994,53 @@ class GlassButtonSurface extends StatelessWidget {
     this.color,
     this.chrome = false,
     this.waterPress,
+    this.stacked = false,
+    this.glow = 0,
   });
 
   @override
   Widget build(BuildContext context) {
-    return GlassPanel(
+    final surface = GlassPanel(
       borderRadius: borderRadius,
       opacity: opacity,
       blur: blur,
       color: color,
       chrome: chrome,
       waterPress: waterPress,
+      glow: glow,
+      density: stacked ? 1.0 : null,
       child: child,
+    );
+    if (!stacked) return surface;
+
+    final haloColor = color?.withValues(
+      alpha: (color!.a * 0.42).clamp(0.0, 0.32).toDouble(),
+    );
+    return Stack(
+      clipBehavior: Clip.none,
+      alignment: Alignment.center,
+      children: [
+        // 外圈：略大于主按键的一层玻璃，形成叠层厚度与柔和高光。
+        Positioned.fill(
+          child: Transform.scale(
+            scaleX: 1.045,
+            scaleY: 1.10,
+            child: GlassPanel(
+              borderRadius: borderRadius,
+              opacity: opacity * 0.55,
+              // 外圈只在主气泡四周露出几像素的叠层边缘，不需要再叠一次
+              // BackdropFilter 模糊；保留着色器玻璃底色与高光即可。
+              blur: 0,
+              color: haloColor,
+              chrome: chrome,
+              glow: 0.85,
+              density: 1.0,
+              child: const SizedBox.expand(),
+            ),
+          ),
+        ),
+        surface,
+      ],
     );
   }
 }

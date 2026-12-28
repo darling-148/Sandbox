@@ -246,8 +246,8 @@ class _TerminalTabViewState extends State<TerminalTabView>
     final activeFontSize = manager.activeTab?.fontSize ?? _defaultFontSize;
     final fontSize = activeFontSize.round();
     final syncWithNavBar = homeController.syncToolbarWithNavBar;
-    final waterGlass = homeController.glassStyle.value == 5;
-    final iconColor = waterGlass ? Colors.black : null;
+    // 工具栏图标与字号数字统一使用纯黑，所有玻璃样式一致。
+    const Color iconColor = Colors.black;
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
       child: GlassPanel(

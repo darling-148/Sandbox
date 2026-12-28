@@ -222,8 +222,8 @@ class _WebViewTabViewState extends State<WebViewTabView>
     final hasTabs = manager.tabs.isNotEmpty;
     final controller = hasTabs ? manager.tabs[activeIndex].controller : null;
     final syncWithNavBar = homeController.syncToolbarWithNavBar;
-    final waterGlass = homeController.glassStyle.value == 5;
-    final iconColor = waterGlass ? Colors.black : null;
+    // 工具栏图标统一使用纯黑，所有玻璃样式一致。
+    const Color iconColor = Colors.black;
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
       // 水玻璃下与底部导航栏同步模糊度，其它风格保持原卡片玻璃效果。

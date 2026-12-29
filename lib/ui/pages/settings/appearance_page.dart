@@ -11,7 +11,7 @@ import '../../widgets/water_glass_effects.dart';
 /// 外观设置页。
 ///
 /// 布局与分组参考泡泡版（背景图库 / 液态玻璃调节 / 质量预设 / 组件类型 /
-/// 预览 / 材质质量 / 色调浓度 / 二层卡片模糊 / 导航栏模糊 / 玻璃厚度 /
+/// 预览 / 材质质量 / 色调浓度 / 二层弹窗卡片模糊 / 导航栏模糊 / 玻璃厚度 /
 /// 色彩饱和度 / 折射率），所有参数都持久化并真实作用于本项目的毛玻璃背景与面板。
 class AppearanceSettingsPage extends StatefulWidget {
   const AppearanceSettingsPage({super.key});
@@ -36,7 +36,7 @@ class _AppearanceSettingsPageState extends State<AppearanceSettingsPage> {
     'assets/backgrounds/background_city_girl.jpg',
   ];
 
-  int _styleIndex = 7; // 默认水晶
+  int _styleIndex = 5; // 默认水玻璃
   // 防止再次进入时沿用上一次的滚动位置。
   final ScrollController _scrollController = ScrollController(
     keepScrollOffset: false,
@@ -59,7 +59,7 @@ class _AppearanceSettingsPageState extends State<AppearanceSettingsPage> {
     // 紫玻璃(1) / 白玻璃(2) 已移除：旧数据回退到「选中颜色同步」。
     if (_styleIndex == 1 || _styleIndex == 2) _styleIndex = 0;
     if (!_styleOrder.contains(_styleIndex)) {
-      _styleIndex = 7; // 旧值（含液态玻璃）回退到默认的水晶
+      _styleIndex = 5; // 旧值（含液态玻璃）回退到默认的水玻璃
     }
     Future.delayed(const Duration(milliseconds: 500), () {
       if (mounted) setState(() => _contentReady = true);
@@ -114,7 +114,7 @@ class _AppearanceSettingsPageState extends State<AppearanceSettingsPage> {
     setState(() => _styleIndex = index);
     // 组件类型持久化：GlassPanel 据此切换普通毛玻璃等渲染。
     _home.setGlassStyle(index);
-    // 导航栏模糊与二层卡片模糊独立：切换风格时默认关闭导航栏模糊，
+    // 导航栏模糊与二层弹窗卡片模糊独立：切换风格时默认关闭导航栏模糊，
     // 主页卡片模糊度同样恢复默认 0。
     _home.setNavBarBlurAmount(0.0);
     _home.setHomeCardBlurAmount(0.0);
@@ -672,8 +672,8 @@ class _AppearanceSettingsPageState extends State<AppearanceSettingsPage> {
                       )
                     else ...[
                       _valueSlider(
-                        title: '二层卡片模糊',
-                        subtitle: '调整背景之上第二层卡片的模糊程度',
+                        title: '二层弹窗卡片模糊',
+                        subtitle: '调整二层卡片与弹窗内卡片的模糊程度',
                         icon: Icons.filter_b_and_w_outlined,
                         value: c.glassBlurAmount.value,
                         min: 0,

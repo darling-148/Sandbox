@@ -119,7 +119,7 @@ class GlassPanel extends StatelessWidget {
 
   /// 是否为顶部 / 底部导航栏等「页面框架」玻璃。
   ///
-  /// 导航栏使用外观页「导航栏模糊」独立参数，与卡片的二层卡片模糊分开控制。
+  /// 导航栏使用外观页「导航栏模糊」独立参数，与卡片的二层弹窗卡片模糊分开控制。
   final bool chrome;
 
   /// 是否允许使用实时折射管线（水玻璃）。
@@ -206,7 +206,7 @@ class GlassPanel extends StatelessWidget {
           ? true
           : (material.frosted ? false : inScrollView);
       // 第二层卡片（卡片里的按钮 / 标签 / 子面板 / 弹窗内按钮等）单独使用
-      // 「二层卡片模糊」参数：即使顶层玻璃为了省性能关闭了背板模糊，
+      // 「二层弹窗卡片模糊」参数：即使顶层玻璃为了省性能关闭了背板模糊，
       // 第二层仍可按外观页的滑杆调节自己的模糊程度。
       final parentDepth = _GlassDepthScope.depthOf(context);
       final isSecondLayer = parentDepth > 0;
@@ -220,7 +220,7 @@ class GlassPanel extends StatelessWidget {
           style == 7;
       // 导航栏（[chrome]）使用独立传入的导航栏模糊参数；
       // 主页卡片（[homeCard]）直接使用主页卡片模糊度，不受滚动抑制；
-      // 其余面板：第二层卡片用二层卡片模糊，顶层按原逻辑处理。
+      // 其余面板：第二层卡片用二层弹窗卡片模糊，顶层按原逻辑处理。
       final panelBlurSigma = chrome
           ? blurSigma
           : ((homeCard || (isSecondLayer && secondLayerBlurStyle))
@@ -644,7 +644,7 @@ class _GlassRimPainter extends CustomPainter {
 /// >=1 = 卡片内部的第二层卡片（按钮、标签、子面板等）。
 ///
 /// 与 [_RealGlassScope] 不同，该作用域对 lightweight / 旧版兜底同样生效，
-/// 供「二层卡片模糊」参数区分顶层背景模糊与第二层卡片模糊。
+/// 供「二层弹窗卡片模糊」参数区分顶层背景模糊与第二层卡片模糊。
 class _GlassDepthScope extends InheritedWidget {
   const _GlassDepthScope({required this.depth, required super.child});
 
@@ -786,9 +786,9 @@ class GlassMaterial {
           // alpha 即「色调浓度」：默认 30%（30% 紫 / 70% 通透）。
           tintColor: violet.withValues(alpha: purpleMix),
           tintMix: 1.0,
-          // 默认不做磨砂（背景保持清晰）；外观页仍可手动调节二层卡片模糊。
+          // 默认不做磨砂（背景保持清晰）；外观页仍可手动调节二层弹窗卡片模糊。
           blurScale: 1.0,
-          // 二层卡片模糊默认由一个独立的 0.3 值控制（见外观页）。
+          // 二层弹窗卡片模糊默认由一个独立的 0.3 值控制（见外观页）。
           // 这里保留真实玻璃的模糊倍率即可。
         );
       case 2: // 白玻璃：与紫玻璃相同的 30% 白 / 70% 通透色调可见度

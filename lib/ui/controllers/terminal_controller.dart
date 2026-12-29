@@ -25,17 +25,17 @@ class HomeController extends GetxController {
 
   final RxString homeBackgroundPath = ''.obs;
   final RxList<String> homeBackgroundPaths = <String>[].obs;
-  final RxDouble cardGlassOpacity = 0.26.obs;
-  final RxDouble glassBlurAmount = 0.24.obs;
+  final RxDouble cardGlassOpacity = 0.42.obs;
+  final RxDouble glassBlurAmount = 0.55.obs;
 
-  /// 主页卡片模糊度（独立于「二层卡片模糊」，仅作用于主页 Lua 卡片），默认 0。
+  /// 主页卡片模糊度（独立于「二层弹窗卡片模糊」，仅作用于主页 Lua 卡片），默认 0。
   final RxDouble homeCardBlurAmount = 0.0.obs;
 
   /// 防抖动开关（默认关闭）：开启后非水玻璃/毛玻璃风格上下拉升不抖动，
   /// 同时关闭水玻璃卡片与按键的按压晃动 / 回弹动效。
   final RxBool antiShakeEnabled = false.obs;
 
-  /// 顶部 / 底部导航栏模糊度，与二层卡片模糊独立，默认 0。
+  /// 顶部 / 底部导航栏模糊度，与二层弹窗卡片模糊独立，默认 0。
   final RxDouble navBarBlurAmount = 0.0.obs;
   final RxInt navSelectionColor = 0xFFFFFFFF.obs;
   final RxDouble navSelectionOpacity = 0.5.obs;
@@ -45,7 +45,7 @@ class HomeController extends GetxController {
   final RxDouble glassDepth = 32.0.obs;
   final RxDouble glassBorderStrength = 1.0.obs;
   final RxDouble glassSaturation = 1.5.obs;
-  final RxDouble glassRefraction = 1.35.obs;
+  final RxDouble glassRefraction = 1.18.obs;
 
   /// 紫玻璃浓度（玻璃体紫色可见程度，30% ~ 70%）。
   final RxDouble purpleGlassMix = 0.30.obs;
@@ -59,8 +59,8 @@ class HomeController extends GetxController {
   /// 自定义玻璃色调浓度（跟随导航栏气泡选中色，默认 40%）。
   final RxDouble customGlassMix = 0.40.obs;
 
-  /// 玻璃类型（玻璃材质）：见 [UiPreferences.glassStyle]，默认水晶。
-  final RxInt glassStyle = 7.obs;
+  /// 玻璃类型（玻璃材质）：见 [UiPreferences.glassStyle]，默认水玻璃。
+  final RxInt glassStyle = 5.obs;
   final RxnInt pendingMainTabIndex = RxnInt();
 
   void clearPendingMainTabIndex(int index) {

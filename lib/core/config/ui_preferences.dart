@@ -86,7 +86,7 @@ class UiPreferences {
 
   /// 紫玻璃 / 白玻璃已从组件类型中移除：旧选择迁移到「选中颜色同步」。
   static void migrateRemovedGlassStyles() {
-    final style = _readInt(_glassStyle, 7);
+    final style = _readInt(_glassStyle, 5);
     if (style == 1 || style == 2) {
       saveGlassStyle(0);
     }
@@ -106,7 +106,7 @@ class UiPreferences {
     }
   }
 
-  /// 紫玻璃「二层卡片模糊」默认值从旧版 0.0 迁移到 0.3。
+  /// 紫玻璃「二层弹窗卡片模糊」默认值从旧版 0.0 迁移到 0.3。
   /// 使用一次性标记，避免用户之后手动调回 0 时每次启动又被重置。
   static void migratePurpleGlassBlurDefault() {
     if (_purpleGlassBlurDefaultMigrated.get() == true) return;
@@ -126,9 +126,9 @@ class UiPreferences {
         .toList(growable: false);
   }
 
-  /// 默认使用水晶预设（低模糊、强描边高光的通透晶面）。
-  static double get cardGlassOpacity => _readOpacity(_cardGlassOpacity, 0.26);
-  static double get glassBlurAmount => _readPercent(_glassBlurAmount, 0.24);
+  /// 默认使用水玻璃预设（清透水蓝、厚玻璃着色器与折射）。
+  static double get cardGlassOpacity => _readOpacity(_cardGlassOpacity, 0.42);
+  static double get glassBlurAmount => _readPercent(_glassBlurAmount, 0.55);
 
   /// 主页卡片模糊度（0 ~ 1），默认关闭（0）。
   static double get homeCardBlurAmount {
@@ -155,7 +155,7 @@ class UiPreferences {
   /// 默认色彩饱和度 1.5（背景更浓烈）
   static double get glassSaturation => _readRange(_glassSaturation, 1.5, 0, 2);
   static double get glassRefraction =>
-      _readRange(_glassRefraction, 1.35, 1.0, 2.0);
+      _readRange(_glassRefraction, 1.18, 1.0, 2.0);
 
   /// 紫玻璃浓度：紫色玻璃体的可见程度（30% ~ 70%）。
   static double get purpleGlassMix =>
@@ -174,7 +174,7 @@ class UiPreferences {
       _readRange(_customGlassMix, 0.40, 0.30, 0.70);
 
   static int get glassStyle {
-    final style = _readInt(_glassStyle, 7).clamp(0, 7);
+    final style = _readInt(_glassStyle, 5).clamp(0, 7);
     // 紫玻璃 / 白玻璃已移除，旧值回退到「选中颜色同步」。
     return style == 1 || style == 2 ? 0 : style;
   }

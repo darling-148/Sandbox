@@ -26,7 +26,7 @@ Color topBarAccent(BuildContext context) {
 
 /// 当前卡片玻璃浓度，供顶部标签、底部导航与 Lua 气泡共用。
 double topBarGlassOpacity() =>
-    homeControllerOrNull()?.cardGlassOpacity.value ?? 0.26;
+    homeControllerOrNull()?.cardGlassOpacity.value ?? 0.42;
 
 /// 选中气泡内的文字/图标颜色。
 ///

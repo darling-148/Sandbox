@@ -1055,26 +1055,32 @@ class GlassDialogCard extends StatelessWidget {
         homeControllerOrNull()?.glassStyle.value ?? UiPreferences.glassStyle;
     final waterGlassFallback = globalStyle == 5;
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(radius),
-      child: Stack(
-        children: [
-          Positioned.fill(child: wallpaper),
-          GlassPanel(
-            borderRadius: BorderRadius.circular(radius),
-            padding: padding,
-            opacity: opacity,
-            // 壁纸已经单独模糊过，这里不再做 BackdropFilter，
-            // 避免把整页终端内容一起模糊、显得发灰；材质预设默认跟随
-            // 当前选择的玻璃效果，水玻璃走上一版的通透透明兜底。
-            blur: 0,
-            materialStyle: waterGlassFallback ? 4 : null,
-            liveRefraction: !waterGlassFallback,
-            // 水玻璃下弹窗卡片获得按压缩放 / 倾斜 / 水光扫过效果。
-            waterPress: WaterGlassPressKind.card,
-            child: child,
-          ),
-        ],
+    // 水玻璃下弹窗卡片获得按压缩放 / 倾斜 / 回弹效果。
+    // 必须套在整张弹窗卡片（含壁纸背景与玻璃面板）外层，否则只有玻璃
+    // 面板跟着晃动，而弹窗里的壁纸背景仍静止不动。面板自身不再重复挂
+    // waterPress，避免内外两层动画叠加。
+    return WaterGlassInteractive(
+      kind: WaterGlassPressKind.card,
+      glowClipRadius: radius,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(radius),
+        child: Stack(
+          children: [
+            Positioned.fill(child: wallpaper),
+            GlassPanel(
+              borderRadius: BorderRadius.circular(radius),
+              padding: padding,
+              opacity: opacity,
+              // 壁纸已经单独模糊过，这里不再做 BackdropFilter，
+              // 避免把整页终端内容一起模糊、显得发灰；材质预设默认跟随
+              // 当前选择的玻璃效果，水玻璃走上一版的通透透明兜底。
+              blur: 0,
+              materialStyle: waterGlassFallback ? 4 : null,
+              liveRefraction: !waterGlassFallback,
+              child: child,
+            ),
+          ],
+        ),
       ),
     );
   }

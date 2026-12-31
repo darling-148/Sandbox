@@ -140,8 +140,43 @@ class _RenderFakeGlass extends RenderProxyBox {
   @override
   BackdropFilterLayer? get layer => super.layer as BackdropFilterLayer?;
 
+  late final VoidCallback _runtimeListener = _onRuntimeChanged;
+  bool _runtimeListenerRegistered = false;
+
+  void _onRuntimeChanged() {
+    if (!LiquidGlassRuntime.isActive) {
+      layer = null;
+    }
+    if (attached) {
+      markNeedsPaint();
+    }
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    if (!_runtimeListenerRegistered) {
+      _runtimeListenerRegistered = true;
+      LiquidGlassRuntime.activeListenable.addListener(_runtimeListener);
+    }
+  }
+
+  @override
+  void detach() {
+    if (_runtimeListenerRegistered) {
+      _runtimeListenerRegistered = false;
+      LiquidGlassRuntime.activeListenable.removeListener(_runtimeListener);
+    }
+    super.detach();
+  }
+
   @override
   void paint(PaintingContext context, Offset offset) {
+    if (!LiquidGlassRuntime.isActive) {
+      this.layer = null;
+      super.paint(context, offset);
+      return;
+    }
     // Create saturation filter if needed
     final ui.ImageFilter? saturationFilter = settings.effectiveSaturation != 1.0
         ? ui.ColorFilter.matrix(

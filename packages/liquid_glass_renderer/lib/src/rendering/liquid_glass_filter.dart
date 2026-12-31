@@ -65,6 +65,7 @@ class _LiquidGlassFilterState extends State<LiquidGlassFilter> {
           ],
           (context, shaders, child) {
             return _RawLiquidGlassFilter(
+              key: ValueKey<FragmentShader>(shaders[0]),
               renderShader: shaders[0],
               backdropKey: BackdropGroup.of(context)?.backdropKey,
               settings: widget.settings,
@@ -81,6 +82,7 @@ class _LiquidGlassFilterState extends State<LiquidGlassFilter> {
 
 class _RawLiquidGlassFilter extends SingleChildRenderObjectWidget {
   const _RawLiquidGlassFilter({
+    super.key,
     required this.renderShader,
     required this.backdropKey,
     required this.settings,

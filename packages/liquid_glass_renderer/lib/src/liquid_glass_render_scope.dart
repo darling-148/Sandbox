@@ -9,12 +9,18 @@ class LiquidGlassRenderScope extends InheritedWidget {
     required this.settings,
     required super.child,
     this.useFake = false,
+    this.active = true,
     super.key,
   });
 
   final LiquidGlassSettings settings;
 
   final bool useFake;
+
+  /// Whether the rendering layer is ready to draw the real glass effect.
+  /// When false (suspended in background or shaders are still loading), shapes
+  /// paint their child directly without any shader/backdrop GPU work.
+  final bool active;
 
   static LiquidGlassRenderScope of(BuildContext context) {
     final scope =
@@ -31,6 +37,7 @@ class LiquidGlassRenderScope extends InheritedWidget {
   bool updateShouldNotify(covariant InheritedWidget oldWidget) {
     return oldWidget is! LiquidGlassRenderScope ||
         oldWidget.settings != settings ||
-        oldWidget.useFake != useFake;
+        oldWidget.useFake != useFake ||
+        oldWidget.active != active;
   }
 }

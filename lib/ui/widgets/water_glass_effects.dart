@@ -222,6 +222,24 @@ class _WaterGlassPressState extends State<WaterGlassPress>
     _dragX = AnimationController.unbounded(vsync: this, value: 0);
     _dragY = AnimationController.unbounded(vsync: this, value: 0);
     _motion = Listenable.merge([_press, _dragX, _dragY]);
+    LiquidGlassRuntime.activeListenable.addListener(_onGlassRuntimeChanged);
+  }
+
+  void _onGlassRuntimeChanged() {
+    if (LiquidGlassRuntime.isActive) return;
+    // 后台暂停时收掉按压/拖拽弹簧动画，避免 Ticker 在后台继续驱动重绘。
+    _pointer = null;
+    _tracking = false;
+    _velocityX = 0;
+    _velocityY = 0;
+    _leanX = 0;
+    _leanY = 0;
+    _press.stop();
+    _dragX.stop();
+    _dragY.stop();
+    _press.value = 0;
+    _dragX.value = 0;
+    _dragY.value = 0;
   }
 
   @override
@@ -243,6 +261,7 @@ class _WaterGlassPressState extends State<WaterGlassPress>
 
   @override
   void dispose() {
+    LiquidGlassRuntime.activeListenable.removeListener(_onGlassRuntimeChanged);
     _press.dispose();
     _dragX.dispose();
     _dragY.dispose();
@@ -260,7 +279,7 @@ class _WaterGlassPressState extends State<WaterGlassPress>
   }
 
   void _handlePointerDown(PointerDownEvent event, BuildContext boxContext) {
-    if (!widget.enabled || _tracking) return;
+    if (!widget.enabled || _tracking || !LiquidGlassRuntime.isActive) return;
     if (event.kind == PointerDeviceKind.mouse &&
         (event.buttons & kPrimaryButton) == 0) {
       return;

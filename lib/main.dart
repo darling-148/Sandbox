@@ -21,10 +21,19 @@ import 'ui/routes/app_routes.dart';
 import 'ui/widgets/sync_black_font_style.dart';
 import 'ui/widgets/water_glass_effects.dart';
 
+/// 当前主题玻璃类型对应的预热门控：只有水玻璃（样式 5）才加载实时折射器，
+/// 其他普通玻璃仅使用 lightweight 着色器，未使用的玻璃类型不预热、不加载。
+LiquidGlassProfile _glassProfileForStyle(int style) {
+  return style == 5
+      ? LiquidGlassProfile.waterGlass
+      : LiquidGlassProfile.lightweightOnly;
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // 预编译液态玻璃着色器，避免首屏玻璃控件出现白色闪烁/首帧无材质。
+  // 冷启动沿用原逻辑：在任何界面构建前一次性预热全部着色器并写入程序缓存，
+  // 让首帧即可同步创建 renderer 着色器，避免启动瞬间因加载慢出现卡片变色。
   await LiquidGlassWidgets.initialize();
 
   final defaultOnError = FlutterError.onError;
@@ -61,6 +70,12 @@ Future<void> main() async {
   // 新默认（1.5、鲸鱼水景），保证首屏预解码和界面读取的是一致的升级后值。
   UiPreferences.migrateDefaultsOnUpgrade();
   debugPrint('[Startup] setting store ms');
+
+  // 设置读取完成后收敛到当前主题实际使用的玻璃类型；后续回前台只预热
+  // 当前类型，未使用的玻璃管线不再参与恢复预热。
+  await LiquidGlassWidgets.setProfile(
+    _glassProfileForStyle(UiPreferences.glassStyle),
+  );
 
   // 前台服务初始化（省电配置：无唤醒锁、无周期心跳）。
   ForegroundServiceManager.init();
@@ -149,10 +164,19 @@ class _SandboxAppState extends State<SandboxApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    UiPreferences.glassStyleRevision.addListener(_onGlassStyleChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_bootstrapServices());
     });
     _startServiceMonitor();
+  }
+
+  void _onGlassStyleChanged() {
+    unawaited(
+      LiquidGlassWidgets.setProfile(
+        _glassProfileForStyle(UiPreferences.glassStyle),
+      ),
+    );
   }
 
   /// 首帧之后启动前台服务。
@@ -220,6 +244,7 @@ class _SandboxAppState extends State<SandboxApp> with WidgetsBindingObserver {
   @override
   void dispose() {
     _serviceMonitorTimer?.cancel();
+    UiPreferences.glassStyleRevision.removeListener(_onGlassStyleChanged);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -229,30 +254,27 @@ class _SandboxAppState extends State<SandboxApp> with WidgetsBindingObserver {
     super.didChangeAppLifecycleState(state);
     switch (state) {
       case AppLifecycleState.resumed:
-        // 回到前台：恢复轮询，服务被杀则重建，通知被划掉则重新贴出。
+        // 回到前台：恢复玻璃渲染并重新加载着色器/折射器，界面与实时进度保留。
+        unawaited(LiquidGlassWidgets.resume());
+        // 恢复轮询，服务被杀则重建，通知被划掉则重新贴出。
         _startServiceMonitor();
         unawaited(_ensureForegroundService());
         break;
       case AppLifecycleState.paused:
       case AppLifecycleState.hidden:
       case AppLifecycleState.detached:
-        // 退到后台/划掉任务后停止轮询：
+        // 退到后台/划掉任务后：停止主题卡片/水玻璃着色器与实时折射，
+        // 释放其占用的 GPU 资源；只保留界面进程与实时状态，回前台再按需重载。
+        LiquidGlassWidgets.suspend();
+        // 停止前台服务轮询：
         // - Android 12+ 不允许应用在后台启动前台服务，轮询既拉不起服务，
         //   还会反复抛异常；
         // - 周期 Timer 会让 CPU 反复唤醒，白白耗电。
         // 后台存活交给前台服务自身的 START_STICKY / allowAutoRestart。
+        // 注意：detached 不再删除 Get 控制器/业务状态，保留界面进程与实时进度，
+        // 重新打开时由缓存引擎上的同一 Dart 会话继续渲染。
         _serviceMonitorTimer?.cancel();
         _serviceMonitorTimer = null;
-        if (state == AppLifecycleState.detached) {
-          Log.i('App detached, cleaning up...', tag: 'Sandbox');
-          try {
-            if (Get.isRegistered<dynamic>()) {
-              Get.delete<dynamic>(force: true);
-            }
-          } catch (e) {
-            Log.e('Cleanup failed: ', tag: 'Sandbox');
-          }
-        }
         break;
       case AppLifecycleState.inactive:
         // 下拉通知栏、切换应用等短暂失焦：保持轮询，避免反复启停。

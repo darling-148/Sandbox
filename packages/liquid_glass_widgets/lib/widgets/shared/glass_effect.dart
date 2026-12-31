@@ -72,19 +72,45 @@ class GlassEffect extends StatefulWidget {
 
   static ui.FragmentProgram? _cachedProgram;
   static bool _isPreparing = false;
+  static int _prepareEpoch = 0;
+  static bool _runtimeHookInstalled = false;
 
   /// Detects if Impeller rendering engine is active
   static bool get _canUseImpeller => ui.ImageFilter.isShaderFilterSupported;
 
   static ui.Image? _dummyImage;
 
+  static void _ensureRuntimeHook() {
+    if (_runtimeHookInstalled) return;
+    _runtimeHookInstalled = true;
+    LiquidGlassRuntime.addSuspendListener(_releaseOnSuspend);
+  }
+
+  static void _releaseOnSuspend() {
+    _prepareEpoch++;
+    _isPreparing = false;
+    _cachedProgram = null;
+    final image = _dummyImage;
+    _dummyImage = null;
+    image?.dispose();
+  }
+
+  /// 释放已缓存的程序与临时图片（例如当前主题不再使用 GlassEffect 时）。
+  static void releaseResources() {
+    _ensureRuntimeHook();
+    _releaseOnSuspend();
+  }
+
   static Future<void> preWarm() async {
+    _ensureRuntimeHook();
     if (_cachedProgram != null || _isPreparing) return;
     _isPreparing = true;
+    final epoch = _prepareEpoch;
     try {
       final program = await ui.FragmentProgram.fromAsset(
         'packages/liquid_glass_widgets/shaders/interactive_indicator.frag',
       );
+      if (epoch != _prepareEpoch) return;
       _cachedProgram = program;
 
       if (!kIsWeb) {
@@ -98,11 +124,19 @@ class GlassEffect extends StatefulWidget {
       final canvas = Canvas(recorder);
       canvas.drawColor(const Color(0x00000000), BlendMode.src);
       final picture = recorder.endRecording();
-      _dummyImage = await picture.toImage(1, 1);
+      final image = await picture.toImage(1, 1);
+      picture.dispose();
+      if (epoch != _prepareEpoch) {
+        image.dispose();
+        return;
+      }
+      _dummyImage = image;
     } catch (e) {
       debugPrint('[GlassEffect] Pre-warm failed: $e');
     } finally {
-      _isPreparing = false;
+      if (epoch == _prepareEpoch) {
+        _isPreparing = false;
+      }
     }
   }
 
@@ -124,12 +158,31 @@ class _GlassEffectState extends State<GlassEffect>
   @override
   void initState() {
     super.initState();
+    GlassEffect._ensureRuntimeHook();
+    LiquidGlassRuntime.activeListenable.addListener(_onRuntimeChanged);
     // Always initialize the custom shader to ensure high-fidelity fallbacks
     // are available even when native paths are restricted (e.g. inside cards).
     _initShader();
 
     _ticker = createTicker(_handleTick);
     _updateTicker();
+  }
+
+  void _onRuntimeChanged() {
+    if (!LiquidGlassRuntime.isActive) {
+      _ticker.stop();
+      _backgroundImage?.dispose();
+      _backgroundImage = null;
+      _localShader?.dispose();
+      _localShader = null;
+      _lastCaptureSize = null;
+      _lastCapturePosition = null;
+      if (mounted) setState(() {});
+      return;
+    }
+    _initShader();
+    _updateTicker();
+    if (mounted) setState(() {});
   }
 
   @override
@@ -155,8 +208,9 @@ class _GlassEffectState extends State<GlassEffect>
   GlobalKey? get _effectiveKey => widget.backgroundKey ?? _cachedScopeKey;
 
   void _updateTicker() {
-    final bool shouldCapture =
-        widget.interactionIntensity > 0.01 && _effectiveKey != null;
+    final bool shouldCapture = LiquidGlassRuntime.isActive &&
+        widget.interactionIntensity > 0.01 &&
+        _effectiveKey != null;
     if (shouldCapture) {
       if (!_ticker.isActive) {
         _ticker.start();
@@ -175,7 +229,7 @@ class _GlassEffectState extends State<GlassEffect>
   }
 
   void _handleTick(Duration elapsed) {
-    if (_isCapturing) return;
+    if (_isCapturing || !LiquidGlassRuntime.isActive) return;
 
     final key = _effectiveKey;
     if (key == null) return;
@@ -214,6 +268,7 @@ class _GlassEffectState extends State<GlassEffect>
       RenderRepaintBoundary boundary, Size size, Offset? pos) async {
     _isCapturing = true;
     final dpr = View.of(context).devicePixelRatio;
+    final generation = LiquidGlassRuntime.generation;
 
     assert(() {
       // Validate boundary size
@@ -229,14 +284,18 @@ class _GlassEffectState extends State<GlassEffect>
 
     try {
       final image = await boundary.toImage(pixelRatio: dpr);
-      if (mounted) {
-        setState(() {
-          _backgroundImage?.dispose();
-          _backgroundImage = image;
-          _lastCaptureSize = size;
-          _lastCapturePosition = pos;
-        });
+      if (!mounted ||
+          !LiquidGlassRuntime.isActive ||
+          generation != LiquidGlassRuntime.generation) {
+        image.dispose();
+        return;
       }
+      setState(() {
+        _backgroundImage?.dispose();
+        _backgroundImage = image;
+        _lastCaptureSize = size;
+        _lastCapturePosition = pos;
+      });
     } catch (e) {
       assert(() {
         debugPrint(
@@ -253,29 +312,32 @@ class _GlassEffectState extends State<GlassEffect>
   }
 
   Future<void> _initShader() async {
+    if (!LiquidGlassRuntime.isActive) return;
     if (GlassEffect._cachedProgram == null) {
       await GlassEffect.preWarm();
     }
 
-    if (GlassEffect._cachedProgram != null) {
-      if (mounted) {
-        setState(() {
-          // Always create a local shader instance for state isolation
-          _localShader = GlassEffect._cachedProgram!.fragmentShader();
-          if (!_loggedCreation) {
-            debugPrint(
-                '[GlassEffect] ✓ Created unique shader instance for ${widget.shape.runtimeType}');
-            _loggedCreation = true;
-          }
-        });
-      }
+    if (!mounted || !LiquidGlassRuntime.isActive) return;
+    final program = GlassEffect._cachedProgram;
+    if (program != null && _localShader == null) {
+      setState(() {
+        // Always create a local shader instance for state isolation
+        _localShader = program.fragmentShader();
+        if (!_loggedCreation) {
+          debugPrint(
+              '[GlassEffect] ✓ Created unique shader instance for ${widget.shape.runtimeType}');
+          _loggedCreation = true;
+        }
+      });
     }
   }
 
   @override
   void dispose() {
+    LiquidGlassRuntime.activeListenable.removeListener(_onRuntimeChanged);
     _ticker.dispose();
     _backgroundImage?.dispose();
+    _backgroundImage = null;
     _localShader?.dispose();
     _localShader = null;
     super.dispose();
@@ -284,6 +346,7 @@ class _GlassEffectState extends State<GlassEffect>
   ui.FragmentShader? get _activeShader {
     // We only return the shader if the dummy image is ready,
     // to prevent "missing sampler" build errors.
+    if (!LiquidGlassRuntime.isActive) return null;
     if (GlassEffect._dummyImage == null) return null;
     return _localShader;
   }
@@ -578,6 +641,10 @@ class _RenderInteractiveIndicator extends RenderProxyBox {
   @override
   void paint(PaintingContext context, Offset offset) {
     if (child != null) {
+      if (!LiquidGlassRuntime.isActive) {
+        super.paint(context, offset);
+        return;
+      }
       final blurSigma = _settings.effectiveBlur;
       if (blurSigma > 0) {
         context.pushLayer(

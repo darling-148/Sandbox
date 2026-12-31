@@ -4,8 +4,8 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter_shaders/flutter_shaders.dart';
 import 'package:liquid_glass_renderer/liquid_glass_renderer.dart';
+import 'package:liquid_glass_renderer/src/internal/lifecycle_shader_builder.dart';
 import 'package:liquid_glass_renderer/src/internal/render_liquid_glass_geometry.dart';
 import 'package:liquid_glass_renderer/src/internal/transform_tracking_repaint_boundary_mixin.dart';
 import 'package:liquid_glass_renderer/src/liquid_glass_render_scope.dart';
@@ -134,6 +134,7 @@ class _LiquidGlassLayerState extends State<LiquidGlassLayer>
       return LiquidGlassRenderScope(
         settings: widget.settings,
         useFake: true,
+        active: false,
         child: InheritedGeometryRenderLink(
           link: _link,
           child: BackdropGroup(child: widget.child),
@@ -142,24 +143,38 @@ class _LiquidGlassLayerState extends State<LiquidGlassLayer>
     }
 
     return RepaintBoundary(
-      child: LiquidGlassRenderScope(
-        settings: widget.settings,
-        child: InheritedGeometryRenderLink(
-          link: _link,
-          child: ShaderBuilder(
-            assetKey: ShaderKeys.liquidGlassRender,
-            (context, shader, child) => _RawShapes(
-              renderShader: shader,
-              backdropKey: widget.useBackdropGroup
-                  ? BackdropGroup.of(context)?.backdropKey
-                  : null,
+      child: LifecycleShaderBuilder(
+        assetKey: ShaderKeys.liquidGlassRender,
+        builder: (context, shader, child) {
+          if (shader == null) {
+            return LiquidGlassRenderScope(
               settings: widget.settings,
+              active: false,
+              child: InheritedGeometryRenderLink(
+                link: _link,
+                child: child!,
+              ),
+            );
+          }
+          return LiquidGlassRenderScope(
+            settings: widget.settings,
+            active: true,
+            child: InheritedGeometryRenderLink(
               link: _link,
-              child: child!,
+              child: _RawShapes(
+                key: ValueKey<FragmentShader>(shader),
+                renderShader: shader,
+                backdropKey: widget.useBackdropGroup
+                    ? BackdropGroup.of(context)?.backdropKey
+                    : null,
+                settings: widget.settings,
+                link: _link,
+                child: child!,
+              ),
             ),
-            child: widget.child,
-          ),
-        ),
+          );
+        },
+        child: widget.child,
       ),
     );
   }
@@ -167,6 +182,7 @@ class _LiquidGlassLayerState extends State<LiquidGlassLayer>
 
 class _RawShapes extends SingleChildRenderObjectWidget {
   const _RawShapes({
+    super.key,
     required this.renderShader,
     required this.backdropKey,
     required this.settings,
@@ -311,11 +327,20 @@ class RenderLiquidGlassLayer extends LiquidGlassRenderObject
   }
 
   @override
-  void dispose() {
+  void releaseGpuResources() {
     _blurLayerHandle.layer = null;
     _shaderHandle.layer = null;
     _clipPathLayerHandle.layer = null;
     _clipRectLayerHandle.layer = null;
+    // The outer transform-tracking composited layer only forwards transforms;
+    // drop it as well so no composited layer survives the background suspend.
+    layer = null;
+    super.releaseGpuResources();
+  }
+
+  @override
+  void dispose() {
+    releaseGpuResources();
     super.dispose();
   }
 }

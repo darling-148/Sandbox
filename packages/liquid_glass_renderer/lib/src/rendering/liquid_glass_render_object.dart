@@ -34,6 +34,12 @@ abstract class LiquidGlassRenderObject extends RenderProxyBox {
 
   final FragmentShader renderShader;
 
+  /// 创建时所处的运行时代数；挂起/恢复后旧着色器不再可用。
+  final int _runtimeGeneration = LiquidGlassRuntime.generation;
+  late final void Function() _runtimeSuspendCallback =
+      () => releaseGpuResources();
+  bool _runtimeHookRegistered = false;
+
   /// The size that the geometry texture should have.
   Size get desiredMatteSize;
 
@@ -86,15 +92,35 @@ abstract class LiquidGlassRenderObject extends RenderProxyBox {
   /// shader
   Rect _geometryMatteBounds = Rect.zero;
 
+  void _registerRuntimeHook() {
+    if (_runtimeHookRegistered) return;
+    _runtimeHookRegistered = true;
+    LiquidGlassRuntime.addSuspendListener(_runtimeSuspendCallback);
+  }
+
+  void _unregisterRuntimeHook() {
+    if (!_runtimeHookRegistered) return;
+    _runtimeHookRegistered = false;
+    LiquidGlassRuntime.removeSuspendListener(_runtimeSuspendCallback);
+  }
+
+  /// 释放当前渲染对象持有的 GPU 资源（几何图片 / 滤镜图层等）。
+  @protected
+  void releaseGpuResources() {
+    _clearGeometryImage();
+  }
+
   @override
   @mustCallSuper
   void attach(PipelineOwner owner) {
+    _registerRuntimeHook();
     super.attach(owner);
   }
 
   @override
   @mustCallSuper
   void detach() {
+    _unregisterRuntimeHook();
     super.detach();
   }
 
@@ -135,6 +161,15 @@ abstract class LiquidGlassRenderObject extends RenderProxyBox {
   @override
   @nonVirtual
   void paint(PaintingContext context, Offset offset) {
+    // 后台挂起或着色器/贴图已释放时：不再执行折射/滤镜，只按普通子树绘制，
+    // 避免任何着色器、BackdropFilter 继续占用 GPU。
+    if (!LiquidGlassRuntime.isActive ||
+        _runtimeGeneration != LiquidGlassRuntime.generation) {
+      _clearGeometryImage();
+      super.paint(context, offset);
+      return;
+    }
+
     logger.finest('$hashCode Painting liquid glass with '
         '${link._shapeGeometries.length} shapes.');
 
@@ -336,7 +371,8 @@ abstract class LiquidGlassRenderObject extends RenderProxyBox {
   @override
   @mustCallSuper
   void dispose() {
-    _clearGeometryImage();
+    _unregisterRuntimeHook();
+    releaseGpuResources();
     super.dispose();
   }
 

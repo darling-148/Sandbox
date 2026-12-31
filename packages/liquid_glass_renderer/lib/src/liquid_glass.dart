@@ -175,20 +175,29 @@ class LiquidGlass extends StatelessWidget {
       );
     }
 
-    return _RawLiquidGlass(
-      blendGroupLink: blendGroupLink ?? LiquidGlassBlendGroup.of(context),
-      shape: shape,
-      glassContainsChild: glassContainsChild,
-      child: ClipPath(
-        clipper: ShapeBorderClipper(shape: shape),
-        clipBehavior: clipBehavior,
-        child: Opacity(
-          opacity: settings.visibility.clamp(0, 1),
-          child: GlassGlowLayer(
-            child: child,
-          ),
+    final scope = LiquidGlassRenderScope.of(context);
+    final groupLink = blendGroupLink ?? LiquidGlassBlendGroup.of(context);
+    final content = ClipPath(
+      clipper: ShapeBorderClipper(shape: shape),
+      clipBehavior: clipBehavior,
+      child: Opacity(
+        opacity: settings.visibility.clamp(0, 1),
+        child: GlassGlowLayer(
+          child: child,
         ),
       ),
+    );
+
+    // 后台挂起或图层着色器尚未重新加载完成：直接绘制普通子树，不做折射/模糊。
+    if (!scope.active || !groupLink.active) {
+      return content;
+    }
+
+    return _RawLiquidGlass(
+      blendGroupLink: groupLink,
+      shape: shape,
+      glassContainsChild: glassContainsChild,
+      child: content,
     );
   }
 }
@@ -266,14 +275,35 @@ class RenderLiquidGlass extends RenderProxyBox
 
   final transformLayerHandle = LayerHandle<TransformLayer>();
 
+  late final VoidCallback _runtimeListener = _onRuntimeChanged;
+  bool _runtimeListenerRegistered = false;
+
+  void _onRuntimeChanged() {
+    if (!LiquidGlassRuntime.isActive) {
+      transformLayerHandle.layer = null;
+      layer = null;
+    }
+    if (attached) {
+      markNeedsPaint();
+    }
+  }
+
   @override
   void attach(PipelineOwner owner) {
     super.attach(owner);
+    if (!_runtimeListenerRegistered) {
+      _runtimeListenerRegistered = true;
+      LiquidGlassRuntime.activeListenable.addListener(_runtimeListener);
+    }
     _registerWithLink();
   }
 
   @override
   void detach() {
+    if (_runtimeListenerRegistered) {
+      _runtimeListenerRegistered = false;
+      LiquidGlassRuntime.activeListenable.removeListener(_runtimeListener);
+    }
     _unregisterFromParentLayer();
     transformLayerHandle.layer = null;
     super.detach();
@@ -319,6 +349,10 @@ class RenderLiquidGlass extends RenderProxyBox
   @override
   // ignore: must_call_super
   void paint(PaintingContext context, Offset offset) {
+    if (!LiquidGlassRuntime.isActive) {
+      super.paint(context, offset);
+      return;
+    }
     setUpLayer(offset);
   }
 

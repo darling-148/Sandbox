@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_shaders/flutter_shaders.dart';
 import 'package:liquid_glass_renderer/liquid_glass_renderer.dart';
+import 'package:liquid_glass_renderer/src/internal/lifecycle_shader_builder.dart';
 import 'package:liquid_glass_renderer/src/internal/render_liquid_glass_geometry.dart';
 import 'package:liquid_glass_renderer/src/internal/transform_tracking_repaint_boundary_mixin.dart';
 import 'package:liquid_glass_renderer/src/liquid_glass.dart';
@@ -70,26 +71,37 @@ class _LiquidGlassBlendGroupState extends State<LiquidGlassBlendGroup> {
     final useFake = LiquidGlassRenderScope.of(context).useFake;
 
     if (useFake) {
+      _geometryLink.active = false;
       return _InheritedLiquidGlassBlendGroup(
         link: _geometryLink,
+        active: false,
         child: widget.child,
       );
     }
 
-    return _InheritedLiquidGlassBlendGroup(
-      link: _geometryLink,
-      child: ShaderBuilder(
-        (context, shader, child) => _RawLiquidGlassBlendGroup(
-          blend: widget.blend,
-          shader: shader,
+    return LifecycleShaderBuilder(
+      assetKey: ShaderKeys.blendedGeometry,
+      builder: (context, shader, child) {
+        final active = shader != null;
+        _geometryLink.active = active;
+        final content = shader != null
+            ? _RawLiquidGlassBlendGroup(
+                key: ValueKey<FragmentShader>(shader),
+                blend: widget.blend,
+                shader: shader,
+                link: _geometryLink,
+                renderLink: InheritedGeometryRenderLink.of(context)!,
+                settings: LiquidGlassRenderScope.of(context).settings,
+                child: child,
+              )
+            : child!;
+        return _InheritedLiquidGlassBlendGroup(
           link: _geometryLink,
-          renderLink: InheritedGeometryRenderLink.of(context)!,
-          settings: LiquidGlassRenderScope.of(context).settings,
-          child: child,
-        ),
-        assetKey: ShaderKeys.blendedGeometry,
-        child: widget.child,
-      ),
+          active: active,
+          child: content,
+        );
+      },
+      child: widget.child,
     );
   }
 }
@@ -97,10 +109,12 @@ class _LiquidGlassBlendGroupState extends State<LiquidGlassBlendGroup> {
 class _InheritedLiquidGlassBlendGroup extends InheritedWidget {
   const _InheritedLiquidGlassBlendGroup({
     required this.link,
+    required this.active,
     required super.child,
   });
 
   final GlassGroupLink link;
+  final bool active;
 
   static _InheritedLiquidGlassBlendGroup? of(BuildContext context) {
     return context
@@ -110,12 +124,14 @@ class _InheritedLiquidGlassBlendGroup extends InheritedWidget {
   @override
   bool updateShouldNotify(covariant InheritedWidget oldWidget) {
     return oldWidget is! _InheritedLiquidGlassBlendGroup ||
-        oldWidget.link != link;
+        oldWidget.link != link ||
+        oldWidget.active != active;
   }
 }
 
 class _RawLiquidGlassBlendGroup extends SingleChildRenderObjectWidget {
   const _RawLiquidGlassBlendGroup({
+    super.key,
     required this.blend,
     required this.shader,
     required this.renderLink,
@@ -377,6 +393,10 @@ class GlassGroupLink with ChangeNotifier {
 
   /// Check if any shapes are registered.
   bool get hasShapes => _shapes.isNotEmpty;
+
+  /// Whether this group's shader pipeline is currently active (not suspended
+  /// and shader loaded). When false, shapes render as plain children.
+  bool active = true;
 
   /// Register a shape with this link.
   void registerShape(

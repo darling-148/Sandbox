@@ -4,7 +4,9 @@
 
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/widgets.dart';
+import 'package:liquid_glass_renderer/src/liquid_glass_runtime.dart';
 
 /// A callback used by [MultiShaderBuilder].
 typedef MultiShaderBuilderCallback = Widget Function(
@@ -15,32 +17,10 @@ typedef MultiShaderBuilderCallback = Widget Function(
 
 /// A widget that loads and caches [ui.FragmentProgram]s based on asset keys.
 ///
-/// Usage of this widget avoids the need for a user authored stateful widget
-/// for managing the lifecycle of loading shaders. Once shaders are cached,
-/// subsequent usages of them via a [MultiShaderBuilder] will always be
-/// available synchronously. These shaders can also be precached imperatively
-/// with [MultiShaderBuilder.precacheShader].
-///
-/// If the shaders are not yet loaded, the provided child widget or a [SizedBox]
-/// is returned instead of invoking the builder callback.
-///
-/// Example: providing access to [ui.FragmentShader] instances.
-///
-/// ```dart
-/// Widget build(BuildContext context) {
-///  return ShaderBuilder(
-///    builder: (BuildContext context, List<ui.FragmentShader> shaders, Widget?
-/// child) {
-///      return WidgetThatUsesFragmentShaders(
-///        shaders: shaders,
-///        child: child,
-///      );
-///    },
-///    assetKeys: ['shader1.frag', 'shader2.frag'],
-///    child: Text('Hello, Shaders'),
-///  );
-/// }
-/// ```
+/// It participates in [LiquidGlassRuntime] lifecycle: when the app is sent to
+/// the background, all [ui.FragmentShader] instances and cached programs are
+/// released so the glass pipeline stops holding GPU resources. When returning
+/// to the foreground, shaders are recreated and the builder is invoked again.
 class MultiShaderBuilder extends StatefulWidget {
   /// Create a new [MultiShaderBuilder].
   const MultiShaderBuilder(
@@ -64,18 +44,28 @@ class MultiShaderBuilder extends StatefulWidget {
     return _MultiShaderBuilderState();
   }
 
+  static bool _suspendHookInstalled = false;
+
+  static void _ensureSuspendHook() {
+    if (_suspendHookInstalled) return;
+    _suspendHookInstalled = true;
+    LiquidGlassRuntime.addSuspendListener(
+      _MultiShaderBuilderState._shaderCache.clear,
+    );
+  }
+
   /// Precache a [ui.FragmentProgram] based on its [assetKey].
-  ///
-  /// When this future has completed, any newly created [MultiShaderBuilder]s
-  /// that reference this asset will be guaranteed to immediately have access to
-  /// the shader.
   static Future<void> precacheShader(String assetKey) {
+    _ensureSuspendHook();
+    if (!LiquidGlassRuntime.isActive) return Future<void>.value();
     if (_MultiShaderBuilderState._shaderCache.containsKey(assetKey)) {
       return Future<void>.value();
     }
     return ui.FragmentProgram.fromAsset(assetKey).then(
       (ui.FragmentProgram program) {
-        _MultiShaderBuilderState._shaderCache[assetKey] = program;
+        if (LiquidGlassRuntime.isActive) {
+          _MultiShaderBuilderState._shaderCache[assetKey] = program;
+        }
       },
       onError: (Object error, StackTrace stackTrace) {
         FlutterError.reportError(
@@ -86,10 +76,6 @@ class MultiShaderBuilder extends StatefulWidget {
   }
 
   /// Precache multiple [ui.FragmentProgram]s based on their [assetKeys].
-  ///
-  /// When this future has completed, any newly created [MultiShaderBuilder]s
-  /// that reference these assets will be guaranteed to immediately have access
-  /// to the shaders.
   static Future<void> precacheShaders(List<String> assetKeys) {
     return Future.wait(
       assetKeys.map(precacheShader),
@@ -98,72 +84,105 @@ class MultiShaderBuilder extends StatefulWidget {
 }
 
 class _MultiShaderBuilderState extends State<MultiShaderBuilder> {
-  final Map<String, ui.FragmentProgram> _programs = {};
   final Map<String, ui.FragmentShader> _shaders = {};
 
   static final Map<String, ui.FragmentProgram> _shaderCache =
       <String, ui.FragmentProgram>{};
 
+  int _loadToken = 0;
+
   @override
   void initState() {
     super.initState();
-    _loadShaders(widget.assetKeys);
+    MultiShaderBuilder._ensureSuspendHook();
+    LiquidGlassRuntime.activeListenable.addListener(_onRuntimeChanged);
+    _loadShaders();
   }
 
   @override
   void didUpdateWidget(covariant MultiShaderBuilder oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.assetKeys != widget.assetKeys) {
-      _loadShaders(widget.assetKeys);
+    if (!listEquals(oldWidget.assetKeys, widget.assetKeys)) {
+      _loadShaders();
     }
   }
 
-  void _loadShaders(List<String> assetKeys) {
-    _programs.clear();
+  void _onRuntimeChanged() {
+    if (!LiquidGlassRuntime.isActive) {
+      _loadToken++;
+      _disposeShaders();
+      _shaderCache.clear();
+    } else {
+      _loadShaders();
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _disposeShaders() {
+    for (final shader in _shaders.values) {
+      shader.dispose();
+    }
     _shaders.clear();
+  }
 
-    // Check which shaders are already cached
-    final uncachedKeys = <String>[];
-    for (final assetKey in assetKeys) {
-      if (_shaderCache.containsKey(assetKey)) {
-        _programs[assetKey] = _shaderCache[assetKey]!;
-        _shaders[assetKey] = _programs[assetKey]!.fragmentShader();
-      } else {
-        uncachedKeys.add(assetKey);
-      }
-    }
+  void _loadShaders() {
+    _loadToken++;
+    _disposeShaders();
+    if (!LiquidGlassRuntime.isActive) return;
 
-    // If all shaders are cached, we're done
-    if (uncachedKeys.isEmpty) {
-      return;
-    }
+    final token = _loadToken;
+    final generation = LiquidGlassRuntime.generation;
+    final keys = List<String>.of(widget.assetKeys);
+    if (keys.isEmpty) return;
 
-    // Load uncached shaders
-    for (final assetKey in uncachedKeys) {
-      ui.FragmentProgram.fromAsset(assetKey).then(
-        (ui.FragmentProgram program) {
-          if (!mounted) {
+    () async {
+      try {
+        final loaded = <String, ui.FragmentShader>{};
+        for (final assetKey in keys) {
+          var program = _shaderCache[assetKey];
+          program ??= await ui.FragmentProgram.fromAsset(assetKey);
+          if (!mounted ||
+              token != _loadToken ||
+              !LiquidGlassRuntime.isActive ||
+              generation != LiquidGlassRuntime.generation) {
+            for (final shader in loaded.values) {
+              shader.dispose();
+            }
             return;
           }
-          setState(() {
-            _programs[assetKey] = program;
-            _shaders[assetKey] = program.fragmentShader();
-            _shaderCache[assetKey] = program;
-          });
-        },
-        onError: (Object error, StackTrace stackTrace) {
-          FlutterError.reportError(
-            FlutterErrorDetails(exception: error, stack: stackTrace),
-          );
-        },
-      );
-    }
+          _shaderCache[assetKey] = program;
+          loaded[assetKey] = program.fragmentShader();
+        }
+        if (!mounted || token != _loadToken) {
+          for (final shader in loaded.values) {
+            shader.dispose();
+          }
+          return;
+        }
+        setState(() {
+          _shaders.addAll(loaded);
+        });
+      } catch (error, stackTrace) {
+        FlutterError.reportError(
+          FlutterErrorDetails(exception: error, stack: stackTrace),
+        );
+      }
+    }();
+  }
+
+  @override
+  void dispose() {
+    LiquidGlassRuntime.activeListenable.removeListener(_onRuntimeChanged);
+    _loadToken++;
+    _disposeShaders();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     // Check if all shaders are loaded
-    if (_shaders.length != widget.assetKeys.length) {
+    if (!LiquidGlassRuntime.isActive ||
+        _shaders.length != widget.assetKeys.length) {
       return widget.child ?? const SizedBox.shrink();
     }
 

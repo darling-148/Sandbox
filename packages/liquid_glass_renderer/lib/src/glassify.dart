@@ -8,8 +8,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_shaders/flutter_shaders.dart';
-import 'package:liquid_glass_renderer/src/liquid_glass.dart';
-import 'package:liquid_glass_renderer/src/liquid_glass_settings.dart';
+import 'package:liquid_glass_renderer/liquid_glass_renderer.dart';
+import 'package:liquid_glass_renderer/src/internal/lifecycle_shader_builder.dart';
 import 'package:liquid_glass_renderer/src/shaders.dart';
 import 'package:meta/meta.dart';
 
@@ -66,15 +66,19 @@ class _GlassifyState extends State<Glassify>
       return widget.child;
     }
 
-    return ShaderBuilder(
+    return LifecycleShaderBuilder(
       assetKey: ShaderKeys.glassify,
-      (context, shader, child) => _RawGlassify(
-        shader: shader,
-        settings: widget.settings,
-        debugRenderRefractionMap: false,
-        vsync: this,
-        child: child!,
-      ),
+      builder: (context, shader, child) {
+        if (shader == null) return child!;
+        return _RawGlassify(
+          key: ValueKey<FragmentShader>(shader),
+          shader: shader,
+          settings: widget.settings,
+          debugRenderRefractionMap: false,
+          vsync: this,
+          child: child!,
+        );
+      },
       child: widget.child,
     );
   }
@@ -82,6 +86,7 @@ class _GlassifyState extends State<Glassify>
 
 class _RawGlassify extends SingleChildRenderObjectWidget {
   const _RawGlassify({
+    super.key,
     required this.shader,
     required this.settings,
     required this.debugRenderRefractionMap,
@@ -146,6 +151,10 @@ class RenderGlassify extends RenderProxyBox {
 
   final FragmentShader _shader;
 
+  final int _runtimeGeneration = LiquidGlassRuntime.generation;
+  bool _runtimeHookRegistered = false;
+  late final void Function() _runtimeSuspendCallback = _releaseGpuResources;
+
   LiquidGlassSettings _settings;
   set settings(LiquidGlassSettings value) {
     if (_settings == value) return;
@@ -177,8 +186,41 @@ class RenderGlassify extends RenderProxyBox {
   // ignore: library_private_types_in_public_api
   _GlassifyShaderLayer? get layer => super.layer as _GlassifyShaderLayer?;
 
+  void _releaseGpuResources() {
+    final currentLayer = layer;
+    currentLayer?.releaseGpuResources();
+    layer = null;
+    markNeedsPaint();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    if (!_runtimeHookRegistered) {
+      _runtimeHookRegistered = true;
+      LiquidGlassRuntime.addSuspendListener(_runtimeSuspendCallback);
+    }
+    super.attach(owner);
+  }
+
+  @override
+  void detach() {
+    if (_runtimeHookRegistered) {
+      _runtimeHookRegistered = false;
+      LiquidGlassRuntime.removeSuspendListener(_runtimeSuspendCallback);
+    }
+    super.detach();
+  }
+
   @override
   void paint(PaintingContext context, Offset offset) {
+    if (!LiquidGlassRuntime.isActive ||
+        _runtimeGeneration != LiquidGlassRuntime.generation) {
+      final currentLayer = layer;
+      currentLayer?.releaseGpuResources();
+      layer = null;
+      super.paint(context, offset);
+      return;
+    }
     var globalOffset = offset;
     var transformedSize = size;
     try {
@@ -232,6 +274,13 @@ class RenderGlassify extends RenderProxyBox {
 
   @override
   void dispose() {
+    if (_runtimeHookRegistered) {
+      _runtimeHookRegistered = false;
+      LiquidGlassRuntime.removeSuspendListener(_runtimeSuspendCallback);
+    }
+    final currentLayer = layer;
+    currentLayer?.releaseGpuResources();
+    layer = null;
     _ticker?.stop();
     _ticker?.dispose();
     _ticker = null;
@@ -430,12 +479,20 @@ class _GlassifyShaderLayer extends OffsetLayer {
       });
   }
 
+  void releaseGpuResources() {
+    childImage?.dispose();
+    childImage = null;
+    childBlurredImage?.dispose();
+    childBlurredImage = null;
+    _imageFilterLayer?.dispose();
+    _imageFilterLayer = null;
+    _backdropFilterLayer?.dispose();
+    _backdropFilterLayer = null;
+  }
+
   @override
   void dispose() {
-    childImage?.dispose();
-    childBlurredImage?.dispose();
-    _imageFilterLayer?.dispose();
-    _backdropFilterLayer?.dispose();
+    releaseGpuResources();
     super.dispose();
   }
 }

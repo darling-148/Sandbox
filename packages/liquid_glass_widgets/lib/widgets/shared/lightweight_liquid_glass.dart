@@ -113,15 +113,36 @@ class LightweightLiquidGlass extends StatefulWidget {
   // On native: Share one shader instance (efficient)
   // On web: Each widget needs its own instance (CanvasKit requirement)
   static ui.FragmentShader? _sharedShader; // Native only
+  static int _prepareEpoch = 0;
+  static bool _runtimeHookInstalled = false;
+
+  static void _ensureRuntimeHook() {
+    if (_runtimeHookInstalled) return;
+    _runtimeHookInstalled = true;
+    LiquidGlassRuntime.addSuspendListener(_releaseOnSuspend);
+  }
+
+  /// 后台挂起时同步释放共享着色器/程序引用，停止继续占用 GPU。
+  static void _releaseOnSuspend() {
+    _prepareEpoch++;
+    _isPreparing = false;
+    _cachedProgram = null;
+    final shader = _sharedShader;
+    _sharedShader = null;
+    shader?.dispose();
+  }
 
   /// Global pre-warm method - loads and compiles the shader program.
   static Future<void> preWarm() async {
+    _ensureRuntimeHook();
     if (_cachedProgram != null || _isPreparing) return;
     _isPreparing = true;
+    final epoch = _prepareEpoch;
     try {
       final program = await ui.FragmentProgram.fromAsset(
         'packages/liquid_glass_widgets/shaders/lightweight_glass.frag',
       );
+      if (epoch != _prepareEpoch) return;
       _cachedProgram = program;
 
       // On native platforms, create the shared shader instance
@@ -136,7 +157,9 @@ class LightweightLiquidGlass extends StatefulWidget {
     } catch (e) {
       debugPrint('[LightweightGlass] Pre-warm failed: $e');
     } finally {
-      _isPreparing = false;
+      if (epoch == _prepareEpoch) {
+        _isPreparing = false;
+      }
     }
   }
 
@@ -151,20 +174,44 @@ class _LightweightLiquidGlassState extends State<LightweightLiquidGlass> {
   @override
   void initState() {
     super.initState();
+    LightweightLiquidGlass._ensureRuntimeHook();
+    LiquidGlassRuntime.activeListenable.addListener(_onRuntimeChanged);
     _initShader();
   }
 
+  void _onRuntimeChanged() {
+    if (!LiquidGlassRuntime.isActive) {
+      if (kIsWeb && _webShader != null) {
+        _webShader!.dispose();
+        _webShader = null;
+      }
+      if (mounted) setState(() {});
+      return;
+    }
+    _initShader();
+    if (mounted) setState(() {});
+  }
+
   Future<void> _initShader() async {
-    // Ensure program is loaded
-    if (LightweightLiquidGlass._cachedProgram == null) {
+    if (!LiquidGlassRuntime.isActive) return;
+    var program = LightweightLiquidGlass._cachedProgram;
+    if (program == null) {
       await LightweightLiquidGlass.preWarm();
+      if (!mounted || !LiquidGlassRuntime.isActive) return;
+      program = LightweightLiquidGlass._cachedProgram;
+      if (program == null) return;
+      if (!kIsWeb) {
+        setState(() {});
+        return;
+      }
     }
 
     // On web, create a per-widget shader instance
-    if (kIsWeb && LightweightLiquidGlass._cachedProgram != null) {
+    if (kIsWeb && _webShader == null) {
+      final loadedProgram = program;
       if (mounted) {
         setState(() {
-          _webShader = LightweightLiquidGlass._cachedProgram!.fragmentShader();
+          _webShader = loadedProgram.fragmentShader();
           if (!_loggedCreation) {
             debugPrint(
                 '[LightweightGlass] ✓ Created web shader for ${widget.shape.runtimeType}');
@@ -177,6 +224,7 @@ class _LightweightLiquidGlassState extends State<LightweightLiquidGlass> {
 
   @override
   void dispose() {
+    LiquidGlassRuntime.activeListenable.removeListener(_onRuntimeChanged);
     // On web, dispose this widget's shader instance
     if (kIsWeb && _webShader != null) {
       _webShader!.dispose();
@@ -187,6 +235,7 @@ class _LightweightLiquidGlassState extends State<LightweightLiquidGlass> {
   }
 
   ui.FragmentShader? get _activeShader {
+    if (!LiquidGlassRuntime.isActive) return null;
     return kIsWeb ? _webShader : LightweightLiquidGlass._sharedShader;
   }
 
@@ -218,6 +267,7 @@ class _LightweightLiquidGlassState extends State<LightweightLiquidGlass> {
       clipper: ShapeBorderClipper(shape: widget.shape),
       child: _LightweightGlassEffect(
         shader: shader,
+        shaderGeneration: LiquidGlassRuntime.generation,
         settings: settings,
         shape: widget.shape,
         skipBlur: skipBlur,
@@ -235,6 +285,7 @@ class _LightweightLiquidGlassState extends State<LightweightLiquidGlass> {
 class _LightweightGlassEffect extends SingleChildRenderObjectWidget {
   const _LightweightGlassEffect({
     required this.shader,
+    required this.shaderGeneration,
     required this.settings,
     required this.shape,
     required this.skipBlur,
@@ -247,6 +298,7 @@ class _LightweightGlassEffect extends SingleChildRenderObjectWidget {
   });
 
   final ui.FragmentShader shader;
+  final int shaderGeneration;
   final LiquidGlassSettings settings;
   final LiquidShape shape;
   final bool skipBlur;
@@ -260,6 +312,7 @@ class _LightweightGlassEffect extends SingleChildRenderObjectWidget {
   RenderObject createRenderObject(BuildContext context) {
     return _RenderLightweightGlass(
       shader: shader,
+      shaderGeneration: shaderGeneration,
       settings: settings,
       shape: shape,
       skipBlur: skipBlur,
@@ -278,6 +331,7 @@ class _LightweightGlassEffect extends SingleChildRenderObjectWidget {
   ) {
     renderObject
       ..shader = shader
+      ..shaderGeneration = shaderGeneration
       ..settings = settings
       ..shape = shape
       ..skipBlur = skipBlur
@@ -292,6 +346,7 @@ class _LightweightGlassEffect extends SingleChildRenderObjectWidget {
 class _RenderLightweightGlass extends RenderProxyBox {
   _RenderLightweightGlass({
     required ui.FragmentShader shader,
+    required int shaderGeneration,
     required LiquidGlassSettings settings,
     required LiquidShape shape,
     required bool skipBlur,
@@ -301,6 +356,7 @@ class _RenderLightweightGlass extends RenderProxyBox {
     required double borderStrength,
     required double realism,
   })  : _shader = shader,
+        _shaderGeneration = shaderGeneration,
         _settings = settings,
         _shape = shape,
         _skipBlur = skipBlur,
@@ -315,6 +371,14 @@ class _RenderLightweightGlass extends RenderProxyBox {
   set shader(ui.FragmentShader value) {
     if (_shader == value) return;
     _shader = value;
+    markNeedsPaint();
+  }
+
+  int _shaderGeneration;
+  int get shaderGeneration => _shaderGeneration;
+  set shaderGeneration(int value) {
+    if (_shaderGeneration == value) return;
+    _shaderGeneration = value;
     markNeedsPaint();
   }
 
@@ -388,6 +452,11 @@ class _RenderLightweightGlass extends RenderProxyBox {
   @override
   void paint(PaintingContext context, Offset offset) {
     if (child != null) {
+      if (!LiquidGlassRuntime.isActive ||
+          _shaderGeneration != LiquidGlassRuntime.generation) {
+        super.paint(context, offset);
+        return;
+      }
       // 1. Establish the Backdrop Pass
       final blurSigma = _settings.effectiveBlur;
       if (blurSigma > 0 && !_skipBlur) {

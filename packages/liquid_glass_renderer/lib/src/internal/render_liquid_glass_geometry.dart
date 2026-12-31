@@ -91,6 +91,17 @@ abstract class RenderLiquidGlassGeometry extends RenderProxyBox {
   }
 
   GeometryRenderLink? _renderLink;
+  bool _runtimeHookRegistered = false;
+  late final void Function() _runtimeSuspendCallback =
+      _releaseGeometryOnSuspend;
+
+  void _releaseGeometryOnSuspend() {
+    geometry?.dispose();
+    geometry = null;
+    geometryState = LiquidGlassGeometryState.needsUpdate;
+    layer = null;
+  }
+
   GeometryRenderLink? get renderLink => _renderLink;
   set renderLink(GeometryRenderLink? value) {
     if (_renderLink == value) return;
@@ -132,6 +143,10 @@ abstract class RenderLiquidGlassGeometry extends RenderProxyBox {
   @override
   @mustCallSuper
   void attach(PipelineOwner owner) {
+    if (!_runtimeHookRegistered) {
+      _runtimeHookRegistered = true;
+      LiquidGlassRuntime.addSuspendListener(_runtimeSuspendCallback);
+    }
     _renderLink?.registerGeometry(this);
     super.attach(owner);
   }
@@ -139,6 +154,10 @@ abstract class RenderLiquidGlassGeometry extends RenderProxyBox {
   @override
   @mustCallSuper
   void detach() {
+    if (_runtimeHookRegistered) {
+      _runtimeHookRegistered = false;
+      LiquidGlassRuntime.removeSuspendListener(_runtimeSuspendCallback);
+    }
     _renderLink?.unregisterGeometry(this);
     super.detach();
   }
@@ -146,6 +165,10 @@ abstract class RenderLiquidGlassGeometry extends RenderProxyBox {
   @override
   @mustCallSuper
   void dispose() {
+    if (_runtimeHookRegistered) {
+      _runtimeHookRegistered = false;
+      LiquidGlassRuntime.removeSuspendListener(_runtimeSuspendCallback);
+    }
     _renderLink?.unregisterGeometry(this);
     geometry?.dispose();
     geometry = null;
@@ -196,6 +219,7 @@ abstract class RenderLiquidGlassGeometry extends RenderProxyBox {
 
   /// Should be called from within [paint] to maybe rebuild the [geometry].
   GeometryCache? maybeRebuildGeometry() {
+    if (!LiquidGlassRuntime.isActive) return null;
     if (geometryState == LiquidGlassGeometryState.updated && geometry != null) {
       return geometry;
     }
